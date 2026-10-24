@@ -43,6 +43,8 @@ class CacheMonitorFactory {
   virtual std::unique_ptr<CacheMonitor> create(Simple3QAllocator& cache) = 0;
   virtual std::unique_ptr<CacheMonitor> create(Simple2QAllocator& cache) = 0;
   virtual std::unique_ptr<CacheMonitor> create(TinyLFUTailAllocator& cache) = 0;
+  virtual std::unique_ptr<CacheMonitor> create(S3FIFOAllocator& cache) = 0;
+  virtual std::unique_ptr<CacheMonitor> create(SieveAllocator& cache) = 0;
 };
 
 // Parse memory tiers configuration from JSON config
@@ -128,7 +130,7 @@ struct CacheConfig : public JSONConfig {
   unsigned int footprintBufferSize{20000000};
 
   bool mhEnableHoldOff{false};
-  bool countColdTailHitsOnly{false};
+  bool countColdTailHitsOnly{true};
   bool enableTailHitsTracking{false};
   unsigned int tailSlabCnt{1};
   bool enableShardsMrc{false};
@@ -151,8 +153,19 @@ struct CacheConfig : public JSONConfig {
   double emrLow{0.5};
   double emrHigh{0.95};
 
+  // EMR window length = this x number of classes with tail hits
+  double emrWindowClassMultiplier{2.0};
+
   double thresholdAIADStep{2.0};
   double thresholdMIMDFactor{2.0};
+
+  // adaptive-hits-per-slab; also uses emrLow/emrHigh and the hps* fields
+  std::string hpsaSignal{"ewma"};   // "ewma" or "since-move"
+  double hpsaRetention{0.3};         // ewma: weight kept from last round
+  std::string hpsaGate{"adaptive"}; // "adaptive" or "fixed"
+  double hpsaTheta0{0.1};            // adaptive: start/min relative gain
+  double hpsaThetaStep{0.1};         // adaptive: raise step
+  bool hpsaHoldOff{false};           // Hits-Per-Slab's receiver hold-off
   
 
 
@@ -389,6 +402,7 @@ struct CacheConfig : public JSONConfig {
   CacheConfig() {}
 
   std::shared_ptr<RebalanceStrategy> getRebalanceStrategy() const;
+
 };
 } // namespace cachebench
 } // namespace cachelib

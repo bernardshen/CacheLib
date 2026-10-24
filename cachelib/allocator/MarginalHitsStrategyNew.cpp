@@ -110,8 +110,10 @@ RebalanceContext MarginalHitsStrategyNew::pickVictimAndReceiverCandidates(
   }
 
   // self-tuning threshold for the next round.
+  const char* branch = "-";
+  double decisionEmr = -1.0;
+  unsigned int decisionWindow = 0;
   if(ctx.isEffective()){
-    // max window size: 2 * n_classes
 
     size_t classWithHits = 0;
     for (const auto& cid : classes) {
@@ -119,9 +121,14 @@ RebalanceContext MarginalHitsStrategyNew::pickVictimAndReceiverCandidates(
             ++classWithHits;
         }
     }
-    recordRebalanceEvent(pid, ctx, classWithHits * 2);
+    const size_t emrWindowSize = std::max<size_t>(
+        1, static_cast<size_t>(classWithHits * config.emrWindowClassMultiplier));
+    recordRebalanceEvent(pid, ctx, emrWindowSize);
     auto effectiveMoveRate = queryEffectiveMoveRate(pid);
     auto windowSize = getRebalanceEventQueueSize(pid);
+    // read before the update: a threshold change clears the window
+    decisionEmr = effectiveMoveRate;
+    decisionWindow = windowSize;
     XLOGF(DBG, 
           "Rebalancing: effective move rate = {}, window size = {}, diff = {}, threshold = {}, ({}->{})",
           effectiveMoveRate,
@@ -131,27 +138,42 @@ RebalanceContext MarginalHitsStrategyNew::pickVictimAndReceiverCandidates(
         if(config.thresholdAI) {
           auto currentMin = getMinDiffValueFromRebalanceEvents(pid);
           if(updateMinDff(currentMin + config.thresholdAIADStep)) {
-            clearPoolRebalanceEvent(pid);
+            branch = "AI"; clearPoolRebalanceEvent(pid);
           }
         } else if (config.thresholdMI){
           if(updateMinDff(config.minDiff * config.thresholdMIMDFactor)) {
-            clearPoolRebalanceEvent(pid);
+            branch = "MI"; clearPoolRebalanceEvent(pid);
           }
         }
         
     } else if (effectiveMoveRate >= config.emrHigh && windowSize >= classWithHits) {
         if(config.thresholdAD) {
           if(updateMinDff(std::max(2.0, config.minDiff - config.thresholdAIADStep))) {
-            clearPoolRebalanceEvent(pid);
+            branch = "AD"; clearPoolRebalanceEvent(pid);
           }
         } else if (config.thresholdMD){
           if(updateMinDff(std::max(2.0, config.minDiff / config.thresholdMIMDFactor))) {
-            clearPoolRebalanceEvent(pid);
+            branch = "MD"; clearPoolRebalanceEvent(pid);
           }
         }
     }
   }
-  
+
+  // one line per round: threshold before/after, and the EMR it was judged on
+  {
+    const auto round = ++rebalanceRound_[pid];
+    const auto thetaAfter = getConfigCopy().minDiff;
+    XLOGF(INFO,
+          "AMH_Threshold: pid: {:2},round: {:8},thetaBefore: {:10.4f},"
+          "thetaAfter: {:10.4f},emr: {:8.4f},window: {:6},branch: {:2},"
+          "diff: {:12.4f},moved: {:1},victim: {:4},receiver: {:4}",
+          static_cast<int>(pid), round, config.minDiff, thetaAfter,
+          decisionEmr, decisionWindow, branch,
+          ctx.diffValue, ctx.isEffective() ? 1 : 0,
+          static_cast<int>(ctx.victimClassId),
+          static_cast<int>(ctx.receiverClassId));
+  }
+
   return ctx;
 }
 

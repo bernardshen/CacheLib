@@ -612,6 +612,20 @@ inline typename TinyLFUAllocator::MMConfig makeMMConfig(
       config.lruRefreshSec, config.lruUpdateOnWrite, config.lruUpdateOnRead);
 }
 
+template <>
+inline typename S3FIFOAllocator::MMConfig makeMMConfig(
+    CacheConfig const& config) {
+  return S3FIFOAllocator::MMConfig(
+      config.lruRefreshSec, config.lruUpdateOnWrite, config.lruUpdateOnRead);
+}
+
+template <>
+inline typename SieveAllocator::MMConfig makeMMConfig(
+    CacheConfig const& config) {
+  return SieveAllocator::MMConfig(
+      config.lruRefreshSec, config.lruUpdateOnWrite, config.lruUpdateOnRead);
+}
+
 // TinyLFUTail
 // todo: add more parameter for lfu (see MMTinyLFU.h)
 template <>
@@ -690,18 +704,20 @@ Cache<Allocator>::Cache(const CacheConfig& config,
     allocatorConfig_.footprintBufferSize = config_.footprintBufferSize;
   }
   XLOGF(INFO, "Using rebalance interval: {}", config_.poolRebalanceIntervalSec);
-  allocatorConfig_.enablePoolRebalancing(
-      config_.getRebalanceStrategy(),
-      std::chrono::seconds(config_.poolRebalanceIntervalSec),
-      config_.poolRebalancerDisableForcedWakeUp);
+  auto rebalanceStrategy = config_.getRebalanceStrategy();
+  if (rebalanceStrategy) {
+    allocatorConfig_.enablePoolRebalancing(
+        rebalanceStrategy,
+        std::chrono::seconds(config_.poolRebalanceIntervalSec),
+        config_.poolRebalancerDisableForcedWakeUp);
+    allocatorConfig_.poolRebalancerFreeAllocThreshold =
+        config_.poolRebalancerFreeAllocThreshold;
+    allocatorConfig_.countColdTailHitsOnly = config_.countColdTailHitsOnly;
+    allocatorConfig_.tailSlabCnt = config_.tailSlabCnt;
+    allocatorConfig_.enableShardsMrc = config_.enableShardsMrc;
+  }
   // disable reaper thread
   allocatorConfig_.enableItemReaperInBackground(std::chrono::milliseconds(0));
-
-  allocatorConfig_.poolRebalancerFreeAllocThreshold =
-      config_.poolRebalancerFreeAllocThreshold;
-  allocatorConfig_.countColdTailHitsOnly = config_.countColdTailHitsOnly;
-  allocatorConfig_.tailSlabCnt = config_.tailSlabCnt;
-  allocatorConfig_.enableShardsMrc = config_.enableShardsMrc;
 
   // if (config_.moveOnSlabRelease && movingSync != nullptr) {
   //   XLOGF(INFO, "Enabling moving on slab release");
@@ -971,10 +987,10 @@ Cache<Allocator>::Cache(const CacheConfig& config,
     }
   }
 
-  // if (config_.rebalanceStrategy == "disabled") {
-  //   XLOG(INFO, "Cachebench: disabling pool rebalancer");
-  //   cache_->stopPoolRebalancer(std::chrono::seconds(0));
-  // }
+  if (config_.rebalanceStrategy == "disabled") {
+    XLOG(INFO, "Cachebench: disabling pool rebalancer");
+    cache_->stopPoolRebalancer(std::chrono::seconds(0));
+  }
 
   if (config_.cacheMonitorFactory) {
     monitor_ = config_.cacheMonitorFactory->create(*cache_);
@@ -1357,6 +1373,7 @@ Stats Cache<Allocator>::getStats() const {
 
   std::map<PoolId, std::map<ClassId, ACStats>> allocationClassStats{};
   std::map<PoolId, std::map<ClassId, uint64_t>> acEvictionAgeStats{};
+  std::map<PoolId, std::map<ClassId, uint64_t>> acTailHitsStats{};
   std::map<PoolId, unsigned int> poolFragementationSize{};
   std::map<PoolId, std::map<ClassId, uint64_t>> perPoolFragmentationSize{};
   std::map<PoolId, std::map<ClassId, uint64_t>> perPoolFreeMemorySize{};
@@ -1373,6 +1390,7 @@ Stats Cache<Allocator>::getStats() const {
     }
     for (auto [cid, stats] : poolStats.cacheStats) {
       perPoolFragmentationSize[poolId][cid] = stats.fragmentationSize;
+      acTailHitsStats[poolId][cid] = stats.containerStat.numTailAccesses;
     }
     // Populate rebalance events
     const auto& rebalancer_events =
@@ -1397,6 +1415,7 @@ Stats Cache<Allocator>::getStats() const {
   ret.acNumCacheMisses = acNumCacheMisses_;
   ret.allocationClassStats = allocationClassStats;
   ret.acEvictionAgeStats = acEvictionAgeStats;
+  ret.acTailHitsStats = acTailHitsStats;
   ret.numEvictions = aggregate.numEvictions();
   ret.numItems = aggregate.numItems();
   ret.evictAttempts = cacheStats.evictionAttempts;

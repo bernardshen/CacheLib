@@ -31,6 +31,8 @@
 #include "cachelib/allocator/MMSimple3Q.h"
 #include "cachelib/allocator/MMSimple2Q.h"
 #include "cachelib/allocator/MMTinyLFUTail.h"
+#include "cachelib/allocator/MMS3FIFO.h"
+#include "cachelib/allocator/MMSieve.h"
 #include "cachelib/allocator/MemoryMonitor.h"
 #include "cachelib/allocator/MemoryTierCacheConfig.h"
 #include "cachelib/allocator/NvmAdmissionPolicy.h"
@@ -1322,6 +1324,8 @@ std::string CacheAllocatorConfig<T>::stringifyRebalanceStrategy(
     return "PoolResize";
   case RebalanceStrategy::StressRebalance:
     return "StressRebalance";
+  case RebalanceStrategy::HitsPerSlabAdaptive:
+    return "HitsPerSlabAdaptive";
   default:
     return "undefined";
   }

@@ -45,6 +45,9 @@ class MarginalHitsStrategyNew : public RebalanceStrategy {
     double minDiffRatio{0.05};
 
     unsigned int thresholdIncMinWindowSize{5};
+
+    // EMR window length = this x number of classes with tail hits
+    double emrWindowClassMultiplier{2.0};
     bool thresholdAI{false};
     bool thresholdMI{true};
     bool thresholdAD{false};
@@ -128,6 +131,9 @@ class MarginalHitsStrategyNew : public RebalanceStrategy {
 
   // marginal hits states for classes in each pools
   std::unordered_map<PoolId, MarginalHitsState<ClassId>> classStates_;
+
+  // rebalancer rounds per pool, for the AMH_Threshold log line
+  std::unordered_map<PoolId, uint64_t> rebalanceRound_;
 
   // Config for this strategy, this can be updated anytime.
   // Do not access this directly, always use `getConfig()` to

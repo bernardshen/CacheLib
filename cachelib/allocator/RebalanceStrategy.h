@@ -87,6 +87,7 @@ class RebalanceStrategy {
     LAMA,
     PoolResize,
     StressRebalance,
+    HitsPerSlabAdaptive,
     NumTypes
   };
 
@@ -214,6 +215,11 @@ class RebalanceStrategy {
                                      const PoolState& prevState);
 
   std::unordered_map<PoolId, std::deque<RebalanceContext>> recentRebalanceEvents_;
+
+  // RoundTailHits: per-class tail hits and slabs at every rebalancer round
+  void logRoundTailHits(PoolId pid, const PoolStats& poolStats);
+
+  std::unordered_map<PoolId, uint64_t> tailHitsRound_;
 
  private:
   // picks any of the class id ordered by the total slabs.

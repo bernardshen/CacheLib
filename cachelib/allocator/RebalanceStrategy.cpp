@@ -18,6 +18,8 @@
 
 #include <folly/logging/xlog.h>
 
+#include <cstdlib>
+
 namespace facebook::cachelib {
 
 using detail::Info;
@@ -225,12 +227,36 @@ std::set<ClassId> RebalanceStrategy::filterVictimsByHoldOff(
   return filter(std::move(victims), condition, "remove recent receivers");
 }
 
+void RebalanceStrategy::logRoundTailHits(PoolId pid,
+                                        const PoolStats& poolStats) {
+  // off unless CACHELIB_LOG_ROUND_TAIL_HITS is set (one line per class per round)
+  static const bool enabled =
+      std::getenv("CACHELIB_LOG_ROUND_TAIL_HITS") != nullptr;
+  if (!enabled) {
+    return;
+  }
+
+  const auto round = ++tailHitsRound_[pid];
+  for (const auto& [cid, cstats] : poolStats.cacheStats) {
+    const auto acIt = poolStats.mpStats.acStats.find(cid);
+    const uint64_t slabs =
+        acIt == poolStats.mpStats.acStats.end() ? 0 : acIt->second.totalSlabs();
+    XLOGF(INFO,
+          "RoundTailHits: pid: {:2},round: {:8},cid: {:4},allocSize: {:8},"
+          "slabs: {:6},tailHits: {:12},hits: {:12}",
+          static_cast<int>(pid), round, static_cast<int>(cid),
+          acIt == poolStats.mpStats.acStats.end() ? 0 : acIt->second.allocSize,
+          slabs, cstats.containerStat.numTailAccesses, cstats.numHits);
+  }
+}
+
 RebalanceContext RebalanceStrategy::pickVictimAndReceiver(
     const CacheBase& cache, PoolId pid) {
   return executeAndRecordCurrentState<RebalanceContext>(
       cache,
       pid,
       [&](const PoolStats& stats) {
+        logRoundTailHits(pid, stats);
         // Pick receiver based on allocation failures. If nothing found,
         // fall back to strategy specific Impl
         RebalanceContext ctx;

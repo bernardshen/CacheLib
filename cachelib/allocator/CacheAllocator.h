@@ -6119,4 +6119,10 @@ using Simple2QAllocator = CacheAllocator<Simple2QCacheTrait>;
 
 using TinyLFUTailAllocator =
     CacheAllocator<TinyLFUTailCacheTrait>; // TinyLFU with tail hits
+
+using S3FIFOAllocator =
+    CacheAllocator<S3FIFOCacheTrait>; // S3 FIFO eviction policy
+
+using SieveAllocator =
+    CacheAllocator<SieveCacheTrait>; // SIEVE eviction policy
 } // namespace facebook::cachelib

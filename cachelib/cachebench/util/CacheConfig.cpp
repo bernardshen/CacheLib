@@ -18,6 +18,7 @@
 
 #include "cachelib/allocator/FreeMemStrategy.h"
 #include "cachelib/allocator/HitsPerSlabStrategy.h"
+#include "cachelib/allocator/HitsPerSlabAdaptiveStrategy.h"
 #include "cachelib/allocator/HitsPerTailSlabStrategy.h"
 #include "cachelib/allocator/LAMAStrategy.h"
 #include "cachelib/allocator/MarginalHitsStrategyNew.h"
@@ -93,6 +94,13 @@ CacheConfig::CacheConfig(const folly::dynamic& configJson) {
   JSONSetVal(configJson, thresholdMD);
   JSONSetVal(configJson, emrLow);
   JSONSetVal(configJson, emrHigh);
+  JSONSetVal(configJson, emrWindowClassMultiplier);
+  JSONSetVal(configJson, hpsaSignal);
+  JSONSetVal(configJson, hpsaRetention);
+  JSONSetVal(configJson, hpsaGate);
+  JSONSetVal(configJson, hpsaTheta0);
+  JSONSetVal(configJson, hpsaThetaStep);
+  JSONSetVal(configJson, hpsaHoldOff);
   JSONSetVal(configJson, thresholdAIADStep);
   JSONSetVal(configJson, thresholdMIMDFactor);
   JSONSetVal(configJson, minRequestsObserved);
@@ -183,7 +191,7 @@ CacheConfig::CacheConfig(const folly::dynamic& configJson) {
   // if you added new fields to the configuration, update the JSONSetVal
   // to make them available for the json configs and increment the size
   // below
-  checkCorrectSize<CacheConfig, 1064>();
+  checkCorrectSize<CacheConfig, 1168>();
 
   if (numPools != poolSizes.size()) {
     throw std::invalid_argument(folly::sformat(
@@ -215,6 +223,41 @@ std::shared_ptr<RebalanceStrategy> CacheConfig::getRebalanceStrategy() const {
     hpsConfig.minLruTailAge = hpsMinLruTailAge;
     hpsConfig.maxLruTailAge = hpsMaxLruTailAge;
     return std::make_shared<HitsPerSlabStrategy>(hpsConfig);
+  } else if (rebalanceStrategy == "adaptive-hits-per-slab") {
+    using HPSA = HitsPerSlabAdaptiveStrategy;
+    HPSA::Config hpsaConfig;
+    if (hpsaSignal == "ewma") {
+      hpsaConfig.signal = HPSA::Signal::kEwma;
+    } else if (hpsaSignal == "since-move") {
+      hpsaConfig.signal = HPSA::Signal::kSinceMove;
+    } else {
+      throw std::invalid_argument(folly::sformat(
+          "hpsaSignal must be \"ewma\" or \"since-move\", got \"{}\"",
+          hpsaSignal));
+    }
+    if (hpsaGate == "adaptive") {
+      hpsaConfig.gate = HPSA::Gate::kAdaptive;
+    } else if (hpsaGate == "fixed") {
+      hpsaConfig.gate = HPSA::Gate::kFixed;
+    } else {
+      throw std::invalid_argument(folly::sformat(
+          "hpsaGate must be \"adaptive\" or \"fixed\", got \"{}\"",
+          hpsaGate));
+    }
+    hpsaConfig.retention = hpsaRetention;
+    hpsaConfig.theta0 = hpsaTheta0;
+    hpsaConfig.thetaStep = hpsaThetaStep;
+    hpsaConfig.holdOff = hpsaHoldOff;
+    hpsaConfig.emrLow = emrLow;
+    hpsaConfig.emrHigh = emrHigh;
+    hpsaConfig.emrWindowClassMultiplier = emrWindowClassMultiplier;
+    hpsaConfig.minDiff = hpsMinDiff;
+    hpsaConfig.diffRatio = rebalanceDiffRatio;
+    hpsaConfig.minSlabs = rebalanceMinSlabs;
+    hpsaConfig.numSlabsFreeMem = hpsNumSlabsFreeMem;
+    hpsaConfig.minLruTailAge = hpsMinLruTailAge;
+    hpsaConfig.maxLruTailAge = hpsMaxLruTailAge;
+    return std::make_shared<HPSA>(hpsaConfig);
   } else if (rebalanceStrategy == "eviction-rate") {
     // reuse config values for hits-per-slab
     EvictionRateStrategy::Config ersConfig;
@@ -284,6 +327,7 @@ std::shared_ptr<RebalanceStrategy> CacheConfig::getRebalanceStrategy() const {
     mhNewConfig.thresholdMD = thresholdMD;
     mhNewConfig.emrLow = emrLow;
     mhNewConfig.emrHigh = emrHigh;
+    mhNewConfig.emrWindowClassMultiplier = emrWindowClassMultiplier;
     mhNewConfig.thresholdAIADStep = thresholdAIADStep;
     mhNewConfig.thresholdMIMDFactor = thresholdMIMDFactor;
     mhNewConfig.minRequestsObserved = minRequestsObserved;
@@ -296,6 +340,8 @@ std::shared_ptr<RebalanceStrategy> CacheConfig::getRebalanceStrategy() const {
     mhOldConfig.movingAverageParam = mhMovingAverageParam;
     mhOldConfig.maxFreeMemSlabs = mhMaxFreeMemSlabs;
     return std::make_shared<MarginalHitsStrategyOld>(mhOldConfig);
+  } else if (rebalanceStrategy == "disabled") {
+    return nullptr;
   } else {
     // use random strategy (custom impl)
     return std::make_shared<RandomStrategy>(RandomStrategy::Config{

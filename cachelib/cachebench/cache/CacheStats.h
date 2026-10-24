@@ -148,6 +148,8 @@ struct Stats {
 
   std::map<PoolId, std::map<ClassId, ACStats>> allocationClassStats;
   std::map<PoolId, std::map<ClassId, uint64_t>> acEvictionAgeStats;
+  // cumulative tail-queue hits per class (0 without tail hits tracking)
+  std::map<PoolId, std::map<ClassId, uint64_t>> acTailHitsStats;
 
   std::map<PoolId, std::map<ClassId, uint64_t>> perPoolFragmentationSize; 
   std::map<PoolId, std::map<ClassId, uint64_t>> perPoolFreeMemorySize;
@@ -400,17 +402,38 @@ struct Stats {
         if (numGets == 0) {
           continue;
         }
-        uint64_t numMisses = acNumCacheMisses.at(pid).at(cid);
+        // with --progress_stats_file this runs mid-run, when a class can have
+        // gets before it shows up in the PoolStats snapshot
+        auto lookup = [&](const auto& m, uint64_t dflt = 0) -> uint64_t {
+          auto pit = m.find(pid);
+          if (pit == m.end()) {
+            return dflt;
+          }
+          auto cit = pit->second.find(cid);
+          return cit == pit->second.end() ? dflt : cit->second;
+        };
+
+        auto acIt = allocationClassStats.find(pid);
+        if (acIt == allocationClassStats.end() ||
+            acIt->second.find(cid) == acIt->second.end()) {
+          continue;
+        }
+        const auto& stats = acIt->second.at(cid);
+
+        uint64_t numMisses = lookup(acNumCacheMisses);
         double missRatio = pctFn(numMisses, numGets);
 
-        const auto& stats = allocationClassStats.at(pid).at(cid);
         auto allocSize = stats.allocSize;
         auto totalSlabs = stats.freeSlabs + stats.usedSlabs;
+        auto acTailAge = lookup(acEvictionAgeStats);
+        auto acTailHits = lookup(acTailHitsStats);
 
         out << folly::sformat(
                    "AC_Miss_rate: pid: {:2},cid: {:4},allocSize: {:8},Gets: "
-                   "{:10},missRatio: {:7.2f}%,totalSlabs: {:8}",
-                   pid, cid, allocSize, numGets, missRatio, totalSlabs)
+                   "{:10},missRatio: {:7.2f}%,totalSlabs: {:8},acTailAge: "
+                   "{:10},acTailHits: {:10}",
+                   pid, cid, allocSize, numGets, missRatio, totalSlabs,
+                   acTailAge, acTailHits)
             << std::endl;
       }
     }

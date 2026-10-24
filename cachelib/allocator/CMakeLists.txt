@@ -37,6 +37,7 @@ add_library (cachelib_allocator
     FreeMemStrategy.cpp
     FreeThresholdStrategy.cpp
     HitsPerSlabStrategy.cpp
+    HitsPerSlabAdaptiveStrategy.cpp
     LruTailAgeStrategy.cpp
     MarginalHitsOptimizeStrategy.cpp
     MarginalHitsStrategy.cpp

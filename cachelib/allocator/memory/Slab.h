@@ -77,7 +77,11 @@ class CACHELIB_PACKED_ATTR Slab {
   static constexpr PoolId kInvalidPoolId = -1;
 
   // size of the slab in bytes.
-  static constexpr unsigned int kNumSlabBits = 22;
+  // 4 MB by default; build with -DCACHELIB_NUM_SLAB_BITS=20 for 1 MB slabs.
+#ifndef CACHELIB_NUM_SLAB_BITS
+#define CACHELIB_NUM_SLAB_BITS 22
+#endif
+  static constexpr unsigned int kNumSlabBits = CACHELIB_NUM_SLAB_BITS;
 
   // minimum of 64 byte allocations.
   static constexpr unsigned int kMinAllocPower = 6;

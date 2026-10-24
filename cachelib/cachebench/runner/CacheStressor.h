@@ -250,6 +250,7 @@ class CacheStressor : public Stressor {
     cache_->clearCache(config_.maxInvalidDestructorCount);
     if (mockTimerHandle_) {
       dlclose(mockTimerHandle_);
+      mockTimerHandle_ = nullptr; // finish() can run twice
     }
   }
 
@@ -919,7 +920,7 @@ std::chrono::system_clock::time_point getRealTime() const {
   bool hasNvmCacheWarmedUp_{false};
 
   // for loading the mock timer shared library
-  void* mockTimerHandle_;
+  void* mockTimerHandle_{nullptr};
 
   set_mock_time_t setMockTimeFunc_;
 
