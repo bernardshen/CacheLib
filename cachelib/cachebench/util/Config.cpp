@@ -45,6 +45,10 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   JSONSetVal(configJson, opDelayBatch);
   JSONSetVal(configJson, opDelayNs);
 
+  JSONSetVal(configJson, missPenaltyNs);
+  JSONSetVal(configJson, numClientsPerThread);
+  JSONSetVal(configJson, stressorCpus);
+
   JSONSetVal(configJson, opRatePerSec);
   JSONSetVal(configJson, opRateBurstSize);
 
@@ -95,7 +99,7 @@ StressorConfig::StressorConfig(const folly::dynamic& configJson) {
   // If you added new fields to the configuration, update the JSONSetVal
   // to make them available for the json configs and increment the size
   // below
-  checkCorrectSize<StressorConfig, 584>();
+  checkCorrectSize<StressorConfig, 624>();
 }
 
 bool StressorConfig::usesChainedItems() const {

@@ -282,6 +282,18 @@ struct StressorConfig : public JSONConfig {
   uint64_t opDelayBatch{0}; // how many requests before a delay is added
   uint64_t opDelayNs{0};    // nanoseconds delay between each operation
 
+  // [PMOptimizer] Miss penalty: on a Get miss (with enableLookaside), the
+  // logical client waits this many nanoseconds before doing the Set. The wait
+  // yields the OS thread to other logical clients and holds no locks.
+  uint64_t missPenaltyNs{0};
+
+  // [PMOptimizer] Number of logical clients (fibers) per stressor OS thread.
+  uint64_t numClientsPerThread{1};
+
+  // [PMOptimizer] If non-empty, stressor thread i is pinned to
+  // stressorCpus[i % stressorCpus.size()].
+  std::vector<uint32_t> stressorCpus{};
+
   // Max overall number of operations per second (global); the token bucket
   // is used for limiting/shaping the global req rate
   uint64_t opRatePerSec{0};

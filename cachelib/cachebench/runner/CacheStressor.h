@@ -17,7 +17,13 @@
 #pragma once
 
 #include <folly/Random.h>
+#include <folly/ThreadLocal.h>
 #include <folly/TokenBucket.h>
+#include <folly/fibers/FiberManager.h>
+#include <folly/fibers/SimpleLoopController.h>
+#include <sched.h>
+
+#include <chrono>
 #include <folly/system/ThreadName.h>
 
 #include <atomic>
@@ -149,10 +155,11 @@ class CacheStressor : public Stressor {
 
       for (uint64_t i = 0; i < config_.numThreads; ++i) {
         workers.push_back(
-            std::thread([this, throughputStats = &throughputStats_.at(i),
+            std::thread([this, i, throughputStats = &throughputStats_.at(i),
                          threadName = folly::sformat("cb_stressor_{}", i)]() {
               folly::setThreadName(threadName);
-              stressByDiscreteDistribution(*throughputStats);
+              pinStressorThread(i);
+              runStressorThread(*throughputStats);
             }));
       }
       for (auto& worker : workers) {
@@ -273,7 +280,83 @@ class CacheStressor : public Stressor {
   // Throughput and Hit/Miss rates are tracked here as well
   //
   // @param stats       Throughput stats
-  void stressByDiscreteDistribution(ThroughputStats& stats) {
+  // [PMOptimizer] Pin stressor thread `idx` to a CPU if stressorCpus is set.
+  void pinStressorThread(uint64_t idx) {
+    if (config_.stressorCpus.empty()) {
+      return;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(config_.stressorCpus[idx % config_.stressorCpus.size()], &set);
+    if (sched_setaffinity(0, sizeof(set), &set) != 0) {
+      throw std::runtime_error("sched_setaffinity failed for stressor thread");
+    }
+  }
+
+  // [PMOptimizer] Runs the stress loop on this OS thread. With
+  // numClientsPerThread > 1, each logical client is a fiber; a client that
+  // waits for a miss penalty yields so the thread keeps serving other clients.
+  // All clients of one thread share the per-thread op budget (numOps).
+  void runStressorThread(ThroughputStats& stats) {
+    uint64_t opsIssued = 0;
+    inflightMisses_.reset(new std::unordered_set<std::string>());
+    const uint64_t nClients = std::max<uint64_t>(1, config_.numClientsPerThread);
+    if (nClients == 1) {
+      stressByDiscreteDistribution(stats, opsIssued);
+    } else {
+      folly::fibers::FiberManager::Options opts;
+      opts.stackSize = 256 * 1024;
+      folly::fibers::FiberManager fm(
+          std::make_unique<folly::fibers::SimpleLoopController>(), opts);
+      auto& loopController =
+          dynamic_cast<folly::fibers::SimpleLoopController&>(
+              fm.loopController());
+      uint64_t alive = nClients;
+      for (uint64_t c = 0; c < nClients; ++c) {
+        fm.addTask([this, &stats, &opsIssued, &alive, &loopController]() {
+          stressByDiscreteDistribution(stats, opsIssued);
+          if (--alive == 0) {
+            loopController.stop();
+          }
+        });
+      }
+      loopController.loop([]() {});
+    }
+    wg_->markFinish();
+  }
+
+  // [PMOptimizer] Wait for the miss penalty without holding any lock. Inside a
+  // fiber this yields to other logical clients on the same OS thread.
+  // [PMOptimizer] Keep per-key request order across the logical clients of
+  // one OS thread (all requests of a key go to the same thread): a request
+  // whose key has a miss in flight waits until that miss's Set is done.
+  void waitKeyNotInflight(std::string_view key) {
+    auto* inflight = inflightMisses_.get();
+    if (inflight == nullptr || inflight->empty()) {
+      return;
+    }
+    const std::string k(key);
+    while (inflight->count(k) != 0) {
+      folly::fibers::yield();
+    }
+  }
+
+  void waitMissPenalty() {
+    if (config_.missPenaltyNs == 0) {
+      return;
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::nanoseconds(config_.missPenaltyNs);
+    const bool onFiber = folly::fibers::onFiber();
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (onFiber) {
+        folly::fibers::yield();
+      }
+    }
+  }
+
+  void stressByDiscreteDistribution(ThroughputStats& stats,
+                                    uint64_t& opsIssued) {
     std::mt19937_64 gen(folly::Random::rand64());
     std::discrete_distribution<> opPoolDist(config_.opPoolDistribution.begin(),
                                             config_.opPoolDistribution.end());
@@ -293,13 +376,12 @@ class CacheStressor : public Stressor {
     };
 
     std::optional<uint64_t> lastRequestId = std::nullopt;
-    for (uint64_t i = 0;
-         i < config_.numOps &&
+    for (; opsIssued < config_.numOps &&
          cache_->getInconsistencyCount() < config_.maxInconsistencyCount &&
          cache_->getInvalidDestructorCount() <
              config_.maxInvalidDestructorCount &&
          !cache_->isNvmCacheDisabled() && !shouldTestStop();
-         ++i) {
+         ++opsIssued) {
       try {
         // at the end of every operation, throttle per the config.
         SCOPE_EXIT { throttleFn(); };
@@ -329,6 +411,9 @@ class CacheStressor : public Stressor {
         }
 
         OpResultType result(OpResultType::kNop);
+        if (folly::fibers::onFiber()) {
+          waitKeyNotInflight(key);
+        }
         switch (op) {
         case OpType::kLoneSet:
         case OpType::kSet: {
@@ -368,9 +453,22 @@ class CacheStressor : public Stressor {
               // upgrade access privledges, (lock_upgrade is not
               // appropriate here)
               slock = {};
+              // [PMOptimizer] pay the miss penalty with no lock held; other
+              // requests of this key wait until the Set below is done
+              auto* inflight = inflightMisses_.get();
+              const bool track = folly::fibers::onFiber() &&
+                                 inflight != nullptr &&
+                                 config_.missPenaltyNs != 0;
+              if (track) {
+                inflight->emplace(key);
+              }
+              waitMissPenalty();
               xlock = chainedItemAcquireUniqueLock(key);
               setKey(pid, stats, key, *(req.sizeBegin), req.ttlSecs,
                      req.admFeatureMap, req.itemValue);
+              if (track) {
+                inflight->erase(std::string(key));
+              }
             }
           } else {
             result = OpResultType::kGetHit;
@@ -461,7 +559,6 @@ class CacheStressor : public Stressor {
         break;
       }
     }
-    wg_->markFinish();
   }
 
   // inserts key into the cache if the admission policy also indicates the
@@ -558,6 +655,9 @@ class CacheStressor : public Stressor {
   const StressorConfig config_; // config for the stress run
 
   std::vector<ThroughputStats> throughputStats_; // thread local stats
+
+  // [PMOptimizer] keys with a miss in flight, per stressor OS thread
+  folly::ThreadLocalPtr<std::unordered_set<std::string>> inflightMisses_;
 
   std::unique_ptr<GeneratorBase> wg_; // workload generator
 
