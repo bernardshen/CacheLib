@@ -22,6 +22,7 @@
 #include "cachelib/cachebench/runner/FastShutdown.h"
 #include "cachelib/cachebench/runner/IntegrationStressor.h"
 #include "cachelib/cachebench/workload/BinaryKVReplayGenerator.h"
+#include "cachelib/cachebench/workload/ShardedReplayGenerator.h"
 #include "cachelib/cachebench/workload/BlockChunkReplayGenerator.h"
 #include "cachelib/cachebench/workload/KVReplayGenerator.h"
 #include "cachelib/cachebench/workload/OnlineGenerator.h"
@@ -149,6 +150,9 @@ std::unique_ptr<GeneratorBase> makeGenerator(const StressorConfig& config) {
     return std::make_unique<BlockChunkReplayGenerator>(config);
   } else if (config.generator == "binary-replay") {
     return std::make_unique<BinaryKVReplayGenerator>(config);
+  } else if (config.generator == "sharded-replay") {
+    // [PMOptimizer] pre-sharded binary KV trace, one shard per thread
+    return std::make_unique<ShardedReplayGenerator>(config);
   } else if (config.generator.empty() || config.generator == "workload") {
     // TODO: Remove the empty() check once we label workload-based configs
     // properly
