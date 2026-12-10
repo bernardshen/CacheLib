@@ -159,8 +159,11 @@ class CacheStressor : public Stressor {
                          threadName = folly::sformat("cb_stressor_{}", i)]() {
               folly::setThreadName(threadName);
               pinStressorThread(i);
-              runStressorThread(*throughputStats);
+              runStressorThread(*throughputStats, i);
             }));
+      }
+      if (config_.measureSec > 0) {
+        runMeasureTimer();
       }
       for (auto& worker : workers) {
         worker.join();
@@ -168,6 +171,9 @@ class CacheStressor : public Stressor {
       {
         std::lock_guard<std::mutex> l(timeMutex_);
         endTime_ = std::chrono::system_clock::now();
+      }
+      if (config_.measureSec > 0) {
+        printMeasurement();
       }
     });
   }
@@ -297,9 +303,10 @@ class CacheStressor : public Stressor {
   // numClientsPerThread > 1, each logical client is a fiber; a client that
   // waits for a miss penalty yields so the thread keeps serving other clients.
   // All clients of one thread share the per-thread op budget (numOps).
-  void runStressorThread(ThroughputStats& stats) {
+  void runStressorThread(ThroughputStats& stats, uint64_t threadIdx) {
     uint64_t opsIssued = 0;
     inflightMisses_.reset(new std::unordered_set<std::string>());
+    measureThread_.reset(new MeasureThreadState{threadIdx});
     const uint64_t nClients = std::max<uint64_t>(1, config_.numClientsPerThread);
     if (nClients == 1) {
       stressByDiscreteDistribution(stats, opsIssued);
@@ -322,7 +329,124 @@ class CacheStressor : public Stressor {
       }
       loopController.loop([]() {});
     }
+    // a thread that ran out of trace before the window still has to let the
+    // others pass the barrier and must not be waited for
+    if (config_.measureSec > 0 && !measureThread_->arrived) {
+      measureThread_->arrived = true;
+      if (warmedThreads_.fetch_add(1) + 1 == config_.numThreads) {
+        measureStart_ = std::chrono::steady_clock::now();
+        measuring_.store(true);
+      }
+    }
     wg_->markFinish();
+  }
+
+  // [PMOptimizer] Measurement window (see StressorConfig::measureSec).
+  struct MeasureThreadState {
+    uint64_t idx;
+    bool arrived{false}; // reached the warm-up barrier
+    bool started{false}; // passed the barrier, start snapshot taken
+    bool ended{false};   // end snapshot taken
+  };
+  struct MeasureSnapshot {
+    ThroughputStats atStart{};
+    ThroughputStats atEnd{};
+    std::chrono::steady_clock::time_point end{};
+    bool valid{false};
+  };
+
+  bool penaltyActive() const {
+    return config_.missPenaltyNs != 0 &&
+           (config_.measureSec == 0 ||
+            measuring_.load(std::memory_order_relaxed));
+  }
+
+  // Called before every operation. Returns false when this logical client
+  // should stop (the window is over).
+  bool measurePhaseCheck(ThroughputStats& stats, uint64_t opsIssued) {
+    if (config_.measureSec == 0) {
+      return true;
+    }
+    auto& t = *measureThread_;
+    if (!t.started) {
+      const uint64_t warmupPerThread = config_.warmupOps / config_.numThreads;
+      if (opsIssued < warmupPerThread) {
+        return true;
+      }
+      if (!t.arrived) {
+        t.arrived = true;
+        wg_->markPaused(true);
+        if (warmedThreads_.fetch_add(1) + 1 == config_.numThreads) {
+          measureStart_ = std::chrono::steady_clock::now();
+          measuring_.store(true);
+        }
+      }
+      while (!measuring_.load()) {
+        if (folly::fibers::onFiber()) {
+          folly::fibers::yield();
+        } else {
+          std::this_thread::yield();
+        }
+      }
+      if (!t.started) {
+        t.started = true;
+        wg_->markPaused(false);
+        measureSnaps_[t.idx].atStart = stats;
+      }
+    }
+    if (measureStop_.load(std::memory_order_relaxed)) {
+      if (!t.ended) {
+        t.ended = true;
+        auto& snap = measureSnaps_[t.idx];
+        snap.atEnd = stats;
+        snap.end = std::chrono::steady_clock::now();
+        snap.valid = true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  // Coordinator: wait for the barrier, keep the window open measureSec.
+  void runMeasureTimer() {
+    while (!measuring_.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::this_thread::sleep_for(std::chrono::seconds(config_.measureSec));
+    measureStop_.store(true);
+  }
+
+  void printMeasurement() {
+    uint64_t ops = 0, get = 0, getMiss = 0, set = 0, setFail = 0;
+    double opsRate = 0, getRate = 0, elapsedSum = 0;
+    uint64_t nValid = 0;
+    for (const auto& snap : measureSnaps_) {
+      if (!snap.valid) {
+        continue;
+      }
+      ++nValid;
+      const double sec =
+          std::chrono::duration<double>(snap.end - measureStart_).count();
+      const uint64_t o = snap.atEnd.ops - snap.atStart.ops;
+      const uint64_t g = snap.atEnd.get - snap.atStart.get;
+      ops += o;
+      get += g;
+      getMiss += snap.atEnd.getMiss - snap.atStart.getMiss;
+      set += snap.atEnd.set - snap.atStart.set;
+      setFail += snap.atEnd.setFailure - snap.atStart.setFailure;
+      opsRate += o / sec;
+      getRate += g / sec;
+      elapsedSum += sec;
+    }
+    std::cout << folly::sformat(
+                     "PMO_MEASURE threads_valid={} threads={} elapsed_s={:.3f} "
+                     "ops={} get={} get_miss={} set={} set_fail={} "
+                     "ops_per_s={:.0f} get_per_s={:.0f} miss_ratio={:.6f}",
+                     nValid, config_.numThreads,
+                     nValid ? elapsedSum / nValid : 0.0, ops, get, getMiss,
+                     set, setFail, opsRate, getRate,
+                     get ? static_cast<double>(getMiss) / get : 0.0)
+              << std::endl;
   }
 
   // [PMOptimizer] Wait for the miss penalty without holding any lock. Inside a
@@ -342,7 +466,7 @@ class CacheStressor : public Stressor {
   }
 
   void waitMissPenalty() {
-    if (config_.missPenaltyNs == 0) {
+    if (!penaltyActive()) {
       return;
     }
     const auto deadline = std::chrono::steady_clock::now() +
@@ -382,6 +506,9 @@ class CacheStressor : public Stressor {
              config_.maxInvalidDestructorCount &&
          !cache_->isNvmCacheDisabled() && !shouldTestStop();
          ++opsIssued) {
+      if (!measurePhaseCheck(stats, opsIssued)) {
+        break;
+      }
       try {
         // at the end of every operation, throttle per the config.
         SCOPE_EXIT { throttleFn(); };
@@ -457,8 +584,7 @@ class CacheStressor : public Stressor {
               // requests of this key wait until the Set below is done
               auto* inflight = inflightMisses_.get();
               const bool track = folly::fibers::onFiber() &&
-                                 inflight != nullptr &&
-                                 config_.missPenaltyNs != 0;
+                                 inflight != nullptr && penaltyActive();
               if (track) {
                 inflight->emplace(key);
               }
@@ -658,6 +784,15 @@ class CacheStressor : public Stressor {
 
   // [PMOptimizer] keys with a miss in flight, per stressor OS thread
   folly::ThreadLocalPtr<std::unordered_set<std::string>> inflightMisses_;
+
+  // [PMOptimizer] measurement window state
+  folly::ThreadLocalPtr<MeasureThreadState> measureThread_;
+  std::vector<MeasureSnapshot> measureSnaps_ =
+      std::vector<MeasureSnapshot>(config_.numThreads);
+  std::atomic<uint64_t> warmedThreads_{0};
+  std::atomic<bool> measuring_{false};
+  std::atomic<bool> measureStop_{false};
+  std::chrono::steady_clock::time_point measureStart_{};
 
   std::unique_ptr<GeneratorBase> wg_; // workload generator
 

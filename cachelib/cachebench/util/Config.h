@@ -294,6 +294,14 @@ struct StressorConfig : public JSONConfig {
   // stressorCpus[i % stressorCpus.size()].
   std::vector<uint32_t> stressorCpus{};
 
+  // [PMOptimizer] Measurement window. If measureSec > 0: all threads first
+  // replay warmupOps operations in total (warmupOps / numThreads each) with no
+  // miss penalty, wait for each other, then run for measureSec seconds with
+  // the miss penalty on. Throughput and miss ratio of the window are printed
+  // as a "PMO_MEASURE" line. The trace wraps around if it ends in the window.
+  uint64_t warmupOps{0};
+  uint64_t measureSec{0};
+
   // Max overall number of operations per second (global); the token bucket
   // is used for limiting/shaping the global req rate
   uint64_t opRatePerSec{0};

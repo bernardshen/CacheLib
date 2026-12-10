@@ -16,7 +16,13 @@
  *
  * To keep threads roughly in step (as KVReplayGenerator's bounded queues do),
  * a thread that is more than `kMaxSkew` requests ahead of the slowest running
- * thread waits.
+ * thread waits. Threads paused at the warm-up barrier (markPaused) and
+ * finished threads are not waited for. Progress is counted from the last time
+ * the thread left the barrier, because after warm-up the threads stop at the
+ * same number of operations, not at the same number of records.
+ *
+ * With repeatTraceReplay, a shard starts over from its first record when it
+ * reaches the end.
  *
  * File format (little endian):
  *   uint64 magic = kMagic; uint64 numRecords; then numRecords x Record.
@@ -65,7 +71,7 @@ class ShardedReplayGenerator : public GeneratorBase {
   static_assert(sizeof(Record) == 16);
 
   explicit ShardedReplayGenerator(const StressorConfig& config)
-      : numShards_(config.numThreads) {
+      : numShards_(config.numThreads), repeat_(config.repeatTraceReplay) {
     if (config.traceFileName.empty()) {
       throw std::invalid_argument("sharded-replay needs traceFileName");
     }
@@ -94,12 +100,18 @@ class ShardedReplayGenerator : public GeneratorBase {
       return w->req_;
     }
     if (s.next >= s.numRecords) {
-      throw EndOfTrace("sharded-replay: end of shard");
+      if (!repeat_ || s.numRecords == 0) {
+        throw EndOfTrace("sharded-replay: end of shard");
+      }
+      s.next = 0;
     }
-    if (s.next % kPublishEvery == 0) {
-      s.progress.store(s.next, std::memory_order_relaxed);
+    if (s.consumed % kPublishEvery == 0) {
+      if (!s.paused) {
+        s.progress.store(s.consumed - s.windowBase, std::memory_order_relaxed);
+      }
       waitForSlowest(s);
     }
+    ++s.consumed;
     const Record& rec = s.records[s.next++];
     auto w = std::make_unique<ReqWrapper>();
     // Same key string as KVReplayGenerator: the trace key, padded with '0'
@@ -124,8 +136,23 @@ class ShardedReplayGenerator : public GeneratorBase {
   }
 
   void markFinish() override {
-    getShard().progress.store(std::numeric_limits<uint64_t>::max(),
-                              std::memory_order_relaxed);
+    auto& s = getShard();
+    s.finished = true;
+    s.progress.store(std::numeric_limits<uint64_t>::max(),
+                     std::memory_order_relaxed);
+  }
+
+  void markPaused(bool paused) override {
+    auto& s = getShard();
+    if (s.finished) {
+      return;
+    }
+    s.paused = paused;
+    if (!paused) {
+      s.windowBase = s.consumed;
+    }
+    s.progress.store(paused ? std::numeric_limits<uint64_t>::max() : 0,
+                     std::memory_order_relaxed);
   }
 
   const std::vector<std::string>& getAllKeys() const override {
@@ -164,7 +191,11 @@ class ShardedReplayGenerator : public GeneratorBase {
     size_t bytes{0};
     const Record* records{nullptr};
     uint64_t numRecords{0};
-    uint64_t next{0};
+    uint64_t next{0};     // index of the next record in this shard
+    uint64_t consumed{0}; // records consumed so far, including wrap-arounds
+    uint64_t windowBase{0}; // `consumed` when the thread last left the barrier
+    bool paused{false};
+    bool finished{false};
     std::queue<std::unique_ptr<ReqWrapper>> resubmit;
     // requests consumed so far; max() once the thread has finished
     alignas(64) std::atomic<uint64_t> progress{0};
@@ -191,7 +222,7 @@ class ShardedReplayGenerator : public GeneratorBase {
         slowest = std::min(slowest, s->progress.load(std::memory_order_relaxed));
       }
       if (slowest == std::numeric_limits<uint64_t>::max() ||
-          me.next <= slowest + kMaxSkew) {
+          me.consumed - me.windowBase <= slowest + kMaxSkew) {
         return;
       }
       if (onFiber) {
@@ -203,6 +234,7 @@ class ShardedReplayGenerator : public GeneratorBase {
   }
 
   const uint32_t numShards_;
+  const bool repeat_;
   std::vector<std::unique_ptr<Shard>> shards_;
   std::atomic<uint32_t> nextIdx_{0};
   folly::ThreadLocalPtr<uint32_t> shardIdx_;
