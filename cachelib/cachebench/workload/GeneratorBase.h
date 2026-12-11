@@ -73,11 +73,6 @@ class GeneratorBase {
   // Should be called when working thread finish its operations
   virtual void markFinish() {}
 
-  // [PMOptimizer] The calling stressor thread waits at the warm-up barrier
-  // (paused = true) or has left it (paused = false). Generators that keep
-  // threads in step must not wait for a paused thread.
-  virtual void markPaused(bool /* paused */) {}
-
  protected:
   bool shouldShutdown() const {
     return isShutdown_.load(std::memory_order_relaxed);

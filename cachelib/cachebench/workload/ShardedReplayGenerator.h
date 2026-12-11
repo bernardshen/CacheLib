@@ -1,25 +1,34 @@
 /*
  * [PMOptimizer] ShardedReplayGenerator
  *
- * Replays a KV trace that was pre-sharded offline by key hash into one binary
- * file per stressor thread (see PMOptimizer cache/scripts/shard_kv_trace.py).
+ * Replays a KV trace that was pre-sharded offline into one binary file per
+ * stressor thread (see PMOptimizer cache/scripts/shard_kv_trace.py).
  *
- * Why: KVReplayGenerator parses CSV in a single thread, which caps replay at
- * ~1-2M req/s; BinaryKVReplayGenerator is fast but splits requests by position
- * (not by key) and keeps one shared Request per thread, so it neither keeps
- * per-key order nor works with several logical clients per thread.
+ * Sharding is by position in the trace (round robin, as Ditto does): rows
+ * that stand for several operations (op_count) are expanded first, then the
+ * i-th operation goes to shard i % n. One record is one GET. All shards have
+ * the same size and every thread sees a uniform sample of the whole trace, so
+ * threads that issued the same number of requests are at the same position
+ * in the trace. Requests of one key are spread over all threads: there is no
+ * per-key order across threads, and two threads can miss on the same key at
+ * the same time.
  *
- * Here each stressor thread reads its own shard, so all requests of a key go
- * to the same thread in trace order, and each getReq() returns an object owned
- * by the caller until notifyResult() (same ownership model as
- * KVReplayGenerator), so it works with numClientsPerThread > 1.
+ * Why not the existing generators: KVReplayGenerator parses CSV in a single
+ * thread, which caps replay at ~1-2M req/s, and shards by key hash, which
+ * gives threads unequal load when hot keys exist. BinaryKVReplayGenerator is
+ * fast but keeps one shared Request per thread, so it does not work with
+ * several logical clients per thread.
  *
- * To keep threads roughly in step (as KVReplayGenerator's bounded queues do),
- * a thread that is more than `kMaxSkew` requests ahead of the slowest running
- * thread waits. Threads paused at the warm-up barrier (markPaused) and
- * finished threads are not waited for. Progress is counted from the last time
- * the thread left the barrier, because after warm-up the threads stop at the
- * same number of operations, not at the same number of records.
+ * Each getReq() returns an object owned by the caller until notifyResult()
+ * (same ownership model as KVReplayGenerator), so it works with
+ * numClientsPerThread > 1.
+ *
+ * Threads do not wait for each other while they replay (closed loop, as in
+ * Ditto): every thread goes as fast as it can. They start a measurement
+ * window at the same position (the warm-up barrier in CacheStressor stops
+ * each thread after the same number of requests), and drift apart afterwards
+ * only by the difference in their speeds. Pin the threads to cores of the
+ * same type, otherwise this drift is large.
  *
  * With repeatTraceReplay, a shard starts over from its first record when it
  * reaches the end.
@@ -27,23 +36,21 @@
  * File format (little endian):
  *   uint64 magic = kMagic; uint64 numRecords; then numRecords x Record.
  * File names: <traceFileName>.shard<i>of<n>.bin, n must equal numThreads.
+ * Files with the v1 magic ("PMOSHRD1": sharded by key hash, with op_count)
+ * are rejected.
  */
 #pragma once
 
 #include <fcntl.h>
 #include <folly/Conv.h>
 #include <folly/ThreadLocal.h>
-#include <folly/fibers/FiberManager.h>
 #include <folly/logging/xlog.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
-#include <limits>
 #include <memory>
-#include <queue>
-#include <thread>
 #include <vector>
 
 #include "cachelib/cachebench/util/Exceptions.h"
@@ -56,16 +63,14 @@ namespace cachebench {
 
 class ShardedReplayGenerator : public GeneratorBase {
  public:
-  static constexpr uint64_t kMagic = 0x504d4f5348524431ULL; // "PMOSHRD1"
-  static constexpr uint64_t kMaxSkew = 100000;
-  static constexpr uint64_t kPublishEvery = 1024;
+  static constexpr uint64_t kMagic = 0x504d4f5348524432ULL; // "PMOSHRD2"
 
 #pragma pack(push, 1)
   struct Record {
     uint64_t key;
     uint32_t valueSize;
     uint16_t keySize;
-    uint16_t opCount;
+    uint16_t unused; // reserved, written as 0
   };
 #pragma pack(pop)
   static_assert(sizeof(Record) == 16);
@@ -94,24 +99,14 @@ class ShardedReplayGenerator : public GeneratorBase {
                         std::mt19937_64&,
                         std::optional<uint64_t>) override {
     auto& s = getShard();
-    if (!s.resubmit.empty()) {
-      auto* w = s.resubmit.front().release();
-      s.resubmit.pop();
-      return w->req_;
-    }
+    // The fibers of one thread share this shard. Nothing in getReq yields, so
+    // the check and the read below are atomic with respect to them.
     if (s.next >= s.numRecords) {
       if (!repeat_ || s.numRecords == 0) {
         throw EndOfTrace("sharded-replay: end of shard");
       }
       s.next = 0;
     }
-    if (s.consumed % kPublishEvery == 0) {
-      if (!s.paused) {
-        s.progress.store(s.consumed - s.windowBase, std::memory_order_relaxed);
-      }
-      waitForSlowest(s);
-    }
-    ++s.consumed;
     const Record& rec = s.records[s.next++];
     auto w = std::make_unique<ReqWrapper>();
     // Same key string as KVReplayGenerator: the trace key, padded with '0'
@@ -123,36 +118,12 @@ class ShardedReplayGenerator : public GeneratorBase {
     w->updateKey(key);
     w->sizes_[0] = rec.valueSize;
     w->req_.setOp(OpType::kGet);
-    w->repeats_ = rec.opCount == 0 ? 1 : rec.opCount;
     return w.release()->req_;
   }
 
   void notifyResult(uint64_t requestId, OpResultType) override {
+    // one record is one request: just release it
     std::unique_ptr<ReqWrapper> w(reinterpret_cast<ReqWrapper*>(requestId));
-    if (--w->repeats_ == 0) {
-      return;
-    }
-    getShard().resubmit.emplace(std::move(w));
-  }
-
-  void markFinish() override {
-    auto& s = getShard();
-    s.finished = true;
-    s.progress.store(std::numeric_limits<uint64_t>::max(),
-                     std::memory_order_relaxed);
-  }
-
-  void markPaused(bool paused) override {
-    auto& s = getShard();
-    if (s.finished) {
-      return;
-    }
-    s.paused = paused;
-    if (!paused) {
-      s.windowBase = s.consumed;
-    }
-    s.progress.store(paused ? std::numeric_limits<uint64_t>::max() : 0,
-                     std::memory_order_relaxed);
   }
 
   const std::vector<std::string>& getAllKeys() const override {
@@ -160,7 +131,9 @@ class ShardedReplayGenerator : public GeneratorBase {
   }
 
  private:
-  struct Shard {
+  // One per stressor thread. Cache-line aligned: `next` is written on every
+  // request, and two shards must not share a line.
+  struct alignas(64) Shard {
     explicit Shard(const std::string& path) {
       int fd = open(path.c_str(), O_RDONLY);
       if (fd < 0) {
@@ -176,7 +149,8 @@ class ShardedReplayGenerator : public GeneratorBase {
       }
       auto* hdr = static_cast<const uint64_t*>(base);
       if (hdr[0] != kMagic) {
-        throw std::invalid_argument("bad magic in " + path);
+        throw std::invalid_argument("bad magic in " + path +
+                                    " (re-shard with shard_kv_trace.py)");
       }
       numRecords = hdr[1];
       if (16 + numRecords * sizeof(Record) > bytes) {
@@ -191,14 +165,7 @@ class ShardedReplayGenerator : public GeneratorBase {
     size_t bytes{0};
     const Record* records{nullptr};
     uint64_t numRecords{0};
-    uint64_t next{0};     // index of the next record in this shard
-    uint64_t consumed{0}; // records consumed so far, including wrap-arounds
-    uint64_t windowBase{0}; // `consumed` when the thread last left the barrier
-    bool paused{false};
-    bool finished{false};
-    std::queue<std::unique_ptr<ReqWrapper>> resubmit;
-    // requests consumed so far; max() once the thread has finished
-    alignas(64) std::atomic<uint64_t> progress{0};
+    uint64_t next{0}; // index of the next record in this shard
   };
 
   Shard& getShard() {
@@ -210,27 +177,6 @@ class ShardedReplayGenerator : public GeneratorBase {
       shardIdx_.reset(new uint32_t(idx));
     }
     return *shards_[*shardIdx_];
-  }
-
-  // Wait while this shard is more than kMaxSkew requests ahead of the slowest
-  // shard that is still running.
-  void waitForSlowest(Shard& me) {
-    const bool onFiber = folly::fibers::onFiber();
-    while (true) {
-      uint64_t slowest = std::numeric_limits<uint64_t>::max();
-      for (auto& s : shards_) {
-        slowest = std::min(slowest, s->progress.load(std::memory_order_relaxed));
-      }
-      if (slowest == std::numeric_limits<uint64_t>::max() ||
-          me.consumed - me.windowBase <= slowest + kMaxSkew) {
-        return;
-      }
-      if (onFiber) {
-        folly::fibers::yield();
-      } else {
-        std::this_thread::yield();
-      }
-    }
   }
 
   const uint32_t numShards_;

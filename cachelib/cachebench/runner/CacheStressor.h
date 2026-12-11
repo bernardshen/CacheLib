@@ -374,7 +374,6 @@ class CacheStressor : public Stressor {
       }
       if (!t.arrived) {
         t.arrived = true;
-        wg_->markPaused(true);
         if (warmedThreads_.fetch_add(1) + 1 == config_.numThreads) {
           measureStart_ = std::chrono::steady_clock::now();
           measuring_.store(true);
@@ -389,7 +388,6 @@ class CacheStressor : public Stressor {
       }
       if (!t.started) {
         t.started = true;
-        wg_->markPaused(false);
         measureSnaps_[t.idx].atStart = stats;
       }
     }
