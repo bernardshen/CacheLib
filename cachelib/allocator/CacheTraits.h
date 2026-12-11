@@ -22,6 +22,11 @@
 #include "cachelib/allocator/MMS4FIFO.h"
 #include "cachelib/allocator/MMTinyLFU.h"
 #include "cachelib/allocator/MMWTinyLFU.h"
+#include "cachelib/allocator/pmopt/MMPQ.h"
+#include "cachelib/allocator/pmopt/policy/PQLru.h"
+#include "cachelib/allocator/pmopt/policy/PQS3FIFO.h"
+#include "cachelib/allocator/pmopt/policy/PQS4FIFO.h"
+#include "cachelib/allocator/pmopt/policy/PQTinyLFU.h"
 #include "cachelib/allocator/memory/CompressedPtr.h"
 #include "cachelib/common/Mutex.h"
 
@@ -72,6 +77,35 @@ struct S4FIFOCacheTrait {
 
 struct TinyLFUCacheTrait {
   using MMType = MMTinyLFU;
+  using AccessType = ChainedHashTable;
+  using AccessTypeLocks = SharedMutexBuckets;
+  using CompressedPtrType = CompressedPtr4B;
+};
+
+// [PMOptimizer] decoupled containers: MMPQ mechanism + one policy each
+struct PQLruCacheTrait {
+  using MMType = MMPQ<pmopt::PQLru>;
+  using AccessType = ChainedHashTable;
+  using AccessTypeLocks = SharedMutexBuckets;
+  using CompressedPtrType = CompressedPtr4B;
+};
+
+struct PQS3FIFOCacheTrait {
+  using MMType = MMPQ<pmopt::PQS3FIFO>;
+  using AccessType = ChainedHashTable;
+  using AccessTypeLocks = SharedMutexBuckets;
+  using CompressedPtrType = CompressedPtr4B;
+};
+
+struct PQS4FIFOCacheTrait {
+  using MMType = MMPQ<pmopt::PQS4FIFO>;
+  using AccessType = ChainedHashTable;
+  using AccessTypeLocks = SharedMutexBuckets;
+  using CompressedPtrType = CompressedPtr4B;
+};
+
+struct PQTinyLFUCacheTrait {
+  using MMType = MMPQ<pmopt::PQTinyLFU>;
   using AccessType = ChainedHashTable;
   using AccessTypeLocks = SharedMutexBuckets;
   using CompressedPtrType = CompressedPtr4B;

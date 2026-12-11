@@ -32,6 +32,10 @@ add_library (cachelib_allocator
     CacheAllocatorLru5BCache.cpp
     CacheAllocatorLru5BCacheWithSpinBuckets.cpp
     CacheAllocatorLruCache.cpp
+    CacheAllocatorPQLruCache.cpp
+    CacheAllocatorPQS3FIFOCache.cpp
+    CacheAllocatorPQS4FIFOCache.cpp
+    CacheAllocatorPQTinyLFUCache.cpp
     CacheAllocatorLruCacheWithSpinBuckets.cpp
     CacheAllocatorS3FIFOCache.cpp
     CacheAllocatorS3FIFO5BCache.cpp

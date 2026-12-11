@@ -216,6 +216,19 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
     } else if (cacheConfig.allocator == "S4FIFO") {
       return std::make_unique<AsyncCacheStressor<S4FIFOAllocator>>(
           cacheConfig, stressorConfig, std::move(generator));
+     // [PMOptimizer] decoupled containers
+    } else if (cacheConfig.allocator == "PQ_LRU") {
+      return std::make_unique<AsyncCacheStressor<PQLruAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_S3FIFO") {
+      return std::make_unique<AsyncCacheStressor<PQS3FIFOAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_S4FIFO") {
+      return std::make_unique<AsyncCacheStressor<PQS4FIFOAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_TinyLFU") {
+      return std::make_unique<AsyncCacheStressor<PQTinyLFUAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
     }
   } else {
     auto generator = makeGenerator(stressorConfig);
@@ -240,6 +253,19 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
           cacheConfig, stressorConfig, std::move(generator));
     } else if (cacheConfig.allocator == "S4FIFO") {
       return std::make_unique<CacheStressor<S4FIFOAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+     // [PMOptimizer] decoupled containers
+    } else if (cacheConfig.allocator == "PQ_LRU") {
+      return std::make_unique<CacheStressor<PQLruAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_S3FIFO") {
+      return std::make_unique<CacheStressor<PQS3FIFOAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_S4FIFO") {
+      return std::make_unique<CacheStressor<PQS4FIFOAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_TinyLFU") {
+      return std::make_unique<CacheStressor<PQTinyLFUAllocator>>(
           cacheConfig, stressorConfig, std::move(generator));
     }
   }

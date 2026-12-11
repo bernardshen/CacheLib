@@ -44,6 +44,11 @@ class CacheMonitorFactory {
   virtual std::unique_ptr<CacheMonitor> create(S3FIFOAllocator& cache) = 0;
   virtual std::unique_ptr<CacheMonitor> create(TinyLFUAllocator& cache) = 0;
   virtual std::unique_ptr<CacheMonitor> create(S4FIFOAllocator& cache) = 0;
+  // [PMOptimizer]
+  virtual std::unique_ptr<CacheMonitor> create(PQLruAllocator& cache) = 0;
+  virtual std::unique_ptr<CacheMonitor> create(PQS3FIFOAllocator& cache) = 0;
+  virtual std::unique_ptr<CacheMonitor> create(PQS4FIFOAllocator& cache) = 0;
+  virtual std::unique_ptr<CacheMonitor> create(PQTinyLFUAllocator& cache) = 0;
 };
 
 // Parse memory tiers configuration from JSON config

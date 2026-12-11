@@ -526,6 +526,49 @@ inline typename S3FIFOAllocator::MMConfig makeMMConfig(
           config.ghostSizePercent);
 }
 
+// [PMOptimizer] decoupled containers: the same knobs as their native twins
+template <>
+inline typename PQLruAllocator::MMConfig makeMMConfig(
+    CacheConfig const& config) {
+  pmopt::PQLruConfig p;
+  p.lruRefreshTime = config.lruRefreshSec;
+  return PQLruAllocator::MMConfig(p, config.lruUpdateOnWrite,
+                                  config.lruUpdateOnRead);
+}
+
+template <>
+inline typename PQS3FIFOAllocator::MMConfig makeMMConfig(
+    CacheConfig const& config) {
+  pmopt::PQS3FIFOConfig p;
+  p.tinySizePercent = config.tinySizePercent;
+  p.ghostSizePercent = config.ghostSizePercent;
+  return PQS3FIFOAllocator::MMConfig(p, config.lruUpdateOnWrite,
+                                     config.lruUpdateOnRead);
+}
+
+template <>
+inline typename PQS4FIFOAllocator::MMConfig makeMMConfig(
+    CacheConfig const& config) {
+  pmopt::PQS4FIFOConfig p;
+  p.tinySizePercent = config.tinySizePercent;
+  p.ghostSizePercent = config.ghostSizePercent;
+  p.moveToMainThreshold = config.moveToMainThreshold;
+  p.smallSkipRatio = config.smallSkipRatio;
+  p.ghostToMainThreshold = config.ghostToMainThreshold;
+  p.fixedParamsFile = config.s4fifoFixedParamsFile;
+  return PQS4FIFOAllocator::MMConfig(p, config.lruUpdateOnWrite,
+                                     config.lruUpdateOnRead);
+}
+
+template <>
+inline typename PQTinyLFUAllocator::MMConfig makeMMConfig(
+    CacheConfig const& config) {
+  pmopt::PQTinyLFUConfig p;
+  p.lruRefreshTime = config.lruRefreshSec;
+  return PQTinyLFUAllocator::MMConfig(p, config.lruUpdateOnWrite,
+                                      config.lruUpdateOnRead);
+}
+
 template <>
 inline typename TinyLFUAllocator::MMConfig makeMMConfig(
     CacheConfig const& config) {

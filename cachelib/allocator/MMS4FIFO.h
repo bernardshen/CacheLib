@@ -1328,6 +1328,17 @@ bool MMS4FIFO::Container<T, HookPtr>::add(T& node) noexcept {
     resetFreq(node);
 
     added = true;
+    // [PMOptimizer] Without feature tracking the counters below never moved,
+    // so with smallSkipRatio > 0 the age check never passed and objects in
+    // Tiny were never promoted. Advance them here in that case.
+    if (!featureTrackingEnabled) {
+      if (insertedMain) {
+        mCounter_.fetch_add(1, std::memory_order_relaxed);
+      }
+      if (insertedSmall) {
+        sCounter_.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
   }
 
   // Feature collection: delayed inserts

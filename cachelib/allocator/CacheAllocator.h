@@ -4600,7 +4600,7 @@ PoolId CacheAllocator<CacheTrait>::addPool(
             ? pool.getAllocationClass(static_cast<ClassId>(cid))
                   .getAllocsPerSlab()
             : 0);
-    if constexpr (std::is_same_v<MMType, MMS4FIFO>) {
+    if constexpr (requires { mmConfig.classId; }) {
       mmConfig.classId = cid; // [PMOptimizer] keep the per-class id
     }
     DCHECK_NOTNULL(mmContainers_[pid][cid].get());
@@ -4718,7 +4718,7 @@ void CacheAllocator<CacheTrait>::overridePoolConfig(PoolId pid,
             ? pool.getAllocationClass(static_cast<ClassId>(cid))
                   .getAllocsPerSlab()
             : 0);
-    if constexpr (std::is_same_v<MMType, MMS4FIFO>) {
+    if constexpr (requires { mmConfig.classId; }) {
       mmConfig.classId = cid; // [PMOptimizer] keep the per-class id
     }
     DCHECK_NOTNULL(mmContainers_[pid][cid].get());
@@ -4736,8 +4736,8 @@ void CacheAllocator<CacheTrait>::createMMContainers(const PoolId pid,
             ? pool.getAllocationClass(static_cast<ClassId>(cid))
                   .getAllocsPerSlab()
             : 0);
-    if constexpr (std::is_same_v<MMType, MMS4FIFO>) {
-      config.classId = cid; // [PMOptimizer] per-class learned parameters
+    if constexpr (requires { config.classId; }) {
+      config.classId = cid; // [PMOptimizer] per-class parameters
     }
     mmContainers_[pid][cid].reset(new MMContainer(config, compressor_));
   }
@@ -6102,6 +6102,16 @@ extern template class CacheAllocator<Lru2QCacheTrait>;
 extern template class CacheAllocator<S3FIFOCacheTrait>;
 extern template class CacheAllocator<TinyLFUCacheTrait>;
 extern template class CacheAllocator<WTinyLFUCacheTrait>;
+extern template class CacheAllocator<PQLruCacheTrait>;
+extern template class CacheAllocator<PQS3FIFOCacheTrait>;
+extern template class CacheAllocator<PQS4FIFOCacheTrait>;
+extern template class CacheAllocator<PQTinyLFUCacheTrait>;
+
+// [PMOptimizer] CacheAllocators with the decoupled MMPQ container
+using PQLruAllocator = CacheAllocator<PQLruCacheTrait>;
+using PQS3FIFOAllocator = CacheAllocator<PQS3FIFOCacheTrait>;
+using PQS4FIFOAllocator = CacheAllocator<PQS4FIFOCacheTrait>;
+using PQTinyLFUAllocator = CacheAllocator<PQTinyLFUCacheTrait>;
 
 // CacheAllocator with an LRU eviction policy
 // LRU policy can be configured to act as a segmented LRU as well
