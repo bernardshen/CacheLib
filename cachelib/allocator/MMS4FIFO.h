@@ -525,6 +525,28 @@ class MMS4FIFO {
     uint64_t featureUpdateIntervalSecs{1440};
     // Interval to call model, a parameter to control.
 
+    // [PMOptimizer] If > 0, the collection period is counted in requests seen
+    // by this container (hits and inserts) instead of seconds: after warm-up,
+    // features are collected over this many requests, then the model predicts
+    // the parameters. With enablePeriodicUpdates == false the parameters are
+    // then fixed and collection (and its lock on the hit path) stops. Counting
+    // requests makes the learning period cover the same part of the trace no
+    // matter how fast the replay runs.
+    uint64_t featureUpdateIntervalOps{0};
+
+    // [PMOptimizer] Allocation class of this container. Set by
+    // CacheAllocator::createMMContainers; used to report learned parameters
+    // and to look up fixed parameters.
+    uint32_t classId{0};
+
+    // [PMOptimizer] If non-empty: a JSON file {"<classId>": {
+    // "tinySizePercent", "ghostSizePercent", "moveToMainThreshold",
+    // "smallSkipRatio", "ghostToMainThreshold"}, ...} with parameters learned
+    // in a separate run. The container uses the entry for its class (or the
+    // parameters above if the class is not listed) and never collects
+    // features, so the hit path takes no feature lock.
+    std::string fixedParamsFile{};
+
     // If true, continuously update parameters periodically
     // If false, only update once after first interval
     bool enablePeriodicUpdates{false};
@@ -806,10 +828,37 @@ class MMS4FIFO {
     }
 
     void initFeatureCollection() {
+      if (!config_.fixedParamsFile.empty()) {
+        loadFixedParams();
+      }
       syncRuntimeConfigStateFromConfig();
       if (isFeatureCollectionEnabled()) {
         featureCollector_.init(0, 0, 0, 0, config_.featureNumBuckets);
       }
+    }
+
+    // [PMOptimizer] Apply the learned parameters of this container's class
+    // from config_.fixedParamsFile and turn feature collection off.
+    void loadFixedParams() {
+      std::ifstream in(config_.fixedParamsFile);
+      if (!in) {
+        throw std::invalid_argument("cannot open S4FIFO fixed params file " +
+                                    config_.fixedParamsFile);
+      }
+      std::string text((std::istreambuf_iterator<char>(in)),
+                       std::istreambuf_iterator<char>());
+      const auto all = folly::parseJson(text);
+      config_.enableFeatureCollection = false;
+      const auto key = folly::to<std::string>(config_.classId);
+      if (!all.count(key)) {
+        return; // class never learned: keep the configured defaults
+      }
+      const auto& p = all[key];
+      config_.tinySizePercent = p["tinySizePercent"].asInt();
+      config_.ghostSizePercent = p["ghostSizePercent"].asInt();
+      config_.moveToMainThreshold = p["moveToMainThreshold"].asInt();
+      config_.smallSkipRatio = p["smallSkipRatio"].asDouble();
+      config_.ghostToMainThreshold = p["ghostToMainThreshold"].asInt();
     }
 
     // Check if it's time for a feature update and perform it if needed
@@ -862,6 +911,10 @@ class MMS4FIFO {
     // Periodical update tracking
     std::atomic<uint64_t> lastFeatureUpdateTime_{0};
     std::atomic<bool> hasUpdatedOnce_{false};
+
+    // [PMOptimizer] requests collected since the last update (see
+    // Config::featureUpdateIntervalOps); incremented under featureMutex_
+    std::atomic<uint64_t> featureRequests_{0};
 
     // Mutex for feature collection (separate from lru to reduce contention)
     mutable folly::cacheline_aligned<Mutex> featureMutex_;
@@ -923,22 +976,41 @@ void MMS4FIFO::Container<T, HookPtr>::maybeUpdateFeatures() noexcept {
     return;
   }
 
-  const auto currTime = static_cast<uint64_t>(util::getCurrentTimeSec());
-  // Check if enough time has passed since last update
-  uint64_t lastUpdate = lastFeatureUpdateTime_.load(std::memory_order_acquire);
-  if (currTime - lastUpdate < getFeatureUpdateIntervalSecs()) {
-    return;
+  const bool opsBased = config_.featureUpdateIntervalOps > 0;
+  if (opsBased) {
+    // [PMOptimizer] period counted in requests
+    if (featureRequests_.load(std::memory_order_relaxed) <
+        config_.featureUpdateIntervalOps) {
+      return;
+    }
+  } else {
+    const auto currTime = static_cast<uint64_t>(util::getCurrentTimeSec());
+    // Check if enough time has passed since last update
+    uint64_t lastUpdate =
+        lastFeatureUpdateTime_.load(std::memory_order_acquire);
+    if (currTime - lastUpdate < getFeatureUpdateIntervalSecs()) {
+      return;
+    }
   }
 
   // Time to update! Lock feature mutex
-  featureMutex_->lock_combine([this]() {
-    // Double-check time under lock
+  featureMutex_->lock_combine([this, opsBased]() {
+    // Double-check under lock
     uint64_t now = static_cast<uint64_t>(util::getCurrentTimeSec());
-
-    uint64_t lastUpdate =
-        lastFeatureUpdateTime_.load(std::memory_order_acquire);
-    if (now - lastUpdate < getFeatureUpdateIntervalSecs()) {
-      return;
+    if (!featureCollectionEnabled_.load(std::memory_order_acquire)) {
+      return; // another thread already did the one-time update
+    }
+    if (opsBased) {
+      if (featureRequests_.load(std::memory_order_relaxed) <
+          config_.featureUpdateIntervalOps) {
+        return;
+      }
+    } else {
+      uint64_t lastUpdate =
+          lastFeatureUpdateTime_.load(std::memory_order_acquire);
+      if (now - lastUpdate < getFeatureUpdateIntervalSecs()) {
+        return;
+      }
     }
 
     // Get current features
@@ -954,6 +1026,7 @@ void MMS4FIFO::Container<T, HookPtr>::maybeUpdateFeatures() noexcept {
             config_.tailSize, now);
       }
       lastFeatureUpdateTime_.store(now, std::memory_order_release);
+      featureRequests_.store(0, std::memory_order_relaxed);
       return;
     }
 
@@ -1024,6 +1097,23 @@ void MMS4FIFO::Container<T, HookPtr>::maybeUpdateFeatures() noexcept {
 
     // Apply predicted parameters
     applyPredictedParams(predictedParams);
+    if (opsBased) {
+      // [PMOptimizer] one line per container so runs can be checked
+      fprintf(stderr,
+              "PMO_S4FIFO_UPDATE class_id=%u requests=%lu "
+              "tinySizePercent=%zu ghostSizePercent=%zu "
+              "moveToMainThreshold=%d smallSkipRatio=%.4f "
+              "ghostToMainThreshold=%d\n",
+              config_.classId,
+              static_cast<unsigned long>(
+                  featureRequests_.load(std::memory_order_relaxed)),
+              predictedParams.tinySizePercent,
+              predictedParams.ghostSizePercent,
+              predictedParams.moveToMainThreshold,
+              predictedParams.smallSkipRatio,
+              predictedParams.ghostToMainThreshold);
+    }
+    featureRequests_.store(0, std::memory_order_relaxed);
 
     // Reset feature collector for next period
     featureCollector_.reset();
@@ -1133,6 +1223,7 @@ bool MMS4FIFO::Container<T, HookPtr>::recordAccess(T& node,
               mCounter_.load(std::memory_order_relaxed));
         }
         featureCollector_.totalRequests++;
+        featureRequests_.fetch_add(1, std::memory_order_relaxed);
       });
     }
 
@@ -1248,6 +1339,7 @@ bool MMS4FIFO::Container<T, HookPtr>::add(T& node) noexcept {
       }
       featureCollector_.totalMisses++;
       featureCollector_.totalRequests++;
+      featureRequests_.fetch_add(1, std::memory_order_relaxed);
 
       if (insertedMain) {
         auto mainCounter = mCounter_.load(std::memory_order_relaxed);
@@ -1571,6 +1663,9 @@ template <typename T, MMS4FIFO::Hook<T> T::* HookPtr>
 void MMS4FIFO::Container<T, HookPtr>::setConfig(const Config& c) {
   lruMutex_->lock_combine([this, c]() {
     config_ = c;
+    if (!config_.fixedParamsFile.empty()) {
+      loadFixedParams(); // [PMOptimizer] keep the per-class fixed parameters
+    }
     syncRuntimeConfigStateFromConfig();
   });
 }

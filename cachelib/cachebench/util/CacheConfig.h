@@ -117,6 +117,12 @@ struct CacheConfig : public JSONConfig {
 
   // ========== Feature Collection & Prediction Settings ==========
   size_t featureUpdateIntervalSecs{1440}; // Periodical feature updates (secs), default 24min
+  // [PMOptimizer] if > 0, S4FIFO learns over this many requests per container
+  // instead of featureUpdateIntervalSecs seconds (see MMS4FIFO::Config)
+  uint64_t featureUpdateIntervalOps{0};
+  // [PMOptimizer] S4FIFO: per-class parameters learned in a separate run;
+  // if set, no feature collection (see MMS4FIFO::Config::fixedParamsFile)
+  std::string s4fifoFixedParamsFile{};
   bool enableFeatureCollection{false}; // Enable feature collection
   bool enablePeriodicUpdates{false}; // If true, continuously update parameters periodically
 

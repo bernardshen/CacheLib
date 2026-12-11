@@ -58,6 +58,8 @@ CacheConfig::CacheConfig(const folly::dynamic& configJson) {
 
   JSONSetVal(configJson, enableFeatureCollection);
   JSONSetVal(configJson, featureUpdateIntervalSecs);
+  JSONSetVal(configJson, featureUpdateIntervalOps);
+  JSONSetVal(configJson, s4fifoFixedParamsFile);
   JSONSetVal(configJson, enablePeriodicUpdates);
 
   JSONSetVal(configJson, allocFactor);
@@ -124,7 +126,7 @@ CacheConfig::CacheConfig(const folly::dynamic& configJson) {
   // if you added new fields to the configuration, update the JSONSetVal
   // to make them available for the json configs and increment the size
   // below
-  checkCorrectSize<CacheConfig, 816>();
+  checkCorrectSize<CacheConfig, 856>();
 
   if (numPools != poolSizes.size()) {
     throw std::invalid_argument(folly::sformat(

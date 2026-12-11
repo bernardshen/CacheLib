@@ -482,7 +482,7 @@ inline typename S4FIFOAllocator::MMConfig makeMMConfig(
          config.moveToMainThreshold,
          config.smallSkipRatio,
          config.ghostToMainThreshold);
-  return S4FIFOAllocator::MMConfig(
+  auto mmConfig = S4FIFOAllocator::MMConfig(
       config.lruUpdateOnWrite,
       config.lruUpdateOnRead,
       config.tinySizePercent,
@@ -493,6 +493,10 @@ inline typename S4FIFOAllocator::MMConfig makeMMConfig(
       config.enableFeatureCollection,
       config.featureUpdateIntervalSecs,
       config.enablePeriodicUpdates);
+  // [PMOptimizer] learning period counted in requests
+  mmConfig.featureUpdateIntervalOps = config.featureUpdateIntervalOps;
+  mmConfig.fixedParamsFile = config.s4fifoFixedParamsFile;
+  return mmConfig;
 }
 
 

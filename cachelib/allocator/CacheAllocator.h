@@ -4587,7 +4587,9 @@ PoolId CacheAllocator<CacheTrait>::addPool(
     bool ensureProvisionable) {
   std::unique_lock w(poolsResizeAndRebalanceLock_);
   auto pid = allocator_->addPool(name, size, allocSizes, ensureProvisionable);
-  createMMContainers(pid, std::move(config));
+  // [PMOptimizer] copy, not move: `config` is used again below, and a
+  // moved-from MMConfig loses its string members
+  createMMContainers(pid, config);
   setRebalanceStrategy(pid, std::move(rebalanceStrategy));
   setResizeStrategy(pid, std::move(resizeStrategy));
   auto& pool = allocator_->getPool(pid);
@@ -4598,6 +4600,9 @@ PoolId CacheAllocator<CacheTrait>::addPool(
             ? pool.getAllocationClass(static_cast<ClassId>(cid))
                   .getAllocsPerSlab()
             : 0);
+    if constexpr (std::is_same_v<MMType, MMS4FIFO>) {
+      mmConfig.classId = cid; // [PMOptimizer] keep the per-class id
+    }
     DCHECK_NOTNULL(mmContainers_[pid][cid].get());
     mmContainers_[pid][cid]->setConfig(mmConfig);
   }
@@ -4713,6 +4718,9 @@ void CacheAllocator<CacheTrait>::overridePoolConfig(PoolId pid,
             ? pool.getAllocationClass(static_cast<ClassId>(cid))
                   .getAllocsPerSlab()
             : 0);
+    if constexpr (std::is_same_v<MMType, MMS4FIFO>) {
+      mmConfig.classId = cid; // [PMOptimizer] keep the per-class id
+    }
     DCHECK_NOTNULL(mmContainers_[pid][cid].get());
     mmContainers_[pid][cid]->setConfig(mmConfig);
   }
@@ -4728,6 +4736,9 @@ void CacheAllocator<CacheTrait>::createMMContainers(const PoolId pid,
             ? pool.getAllocationClass(static_cast<ClassId>(cid))
                   .getAllocsPerSlab()
             : 0);
+    if constexpr (std::is_same_v<MMType, MMS4FIFO>) {
+      config.classId = cid; // [PMOptimizer] per-class learned parameters
+    }
     mmContainers_[pid][cid].reset(new MMContainer(config, compressor_));
   }
 }

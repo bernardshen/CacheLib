@@ -334,6 +334,7 @@ class CacheStressor : public Stressor {
       measureThread_->arrived = true;
       if (warmedThreads_.fetch_add(1) + 1 == config_.numThreads) {
         measureStart_ = std::chrono::steady_clock::now();
+        fprintf(stderr, "PMO_WINDOW_START\n");
         measuring_.store(true);
       }
     }
@@ -376,6 +377,7 @@ class CacheStressor : public Stressor {
         t.arrived = true;
         if (warmedThreads_.fetch_add(1) + 1 == config_.numThreads) {
           measureStart_ = std::chrono::steady_clock::now();
+          fprintf(stderr, "PMO_WINDOW_START\n");
           measuring_.store(true);
         }
       }
