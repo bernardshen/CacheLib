@@ -320,7 +320,8 @@ class MMPQ {
     };
 
     // Records an access. The policy decides, without the lock, whether the
-    // priority changes; only then is the lock taken.
+    // priority changes; only then is the lock taken. The `qid` of the Prio
+    // that onAccess returns is ignored (see below).
     bool recordAccess(T& node, AccessMode mode) noexcept {
       if ((mode == AccessMode::kWrite && !config_.updateOnWrite) ||
           (mode == AccessMode::kRead && !config_.updateOnRead)) {
@@ -342,7 +343,11 @@ class MMPQ {
       if constexpr (requires { policy_.onAccessLocked(o); }) {
         policy_.onAccessLocked(o);
       }
-      reprioLocked(node, *p);
+      // A hit changes the rank inside the queue, never the queue: onAccess ran
+      // without the lock, and the object may have been moved to another queue
+      // since (by an insert or an eviction on another thread). Only the `inq`
+      // of the policy's answer is used; the queue is the current one.
+      reprioLocked(node, pmopt::Prio{(node.*HookPtr).qid(), p->inq});
       (node.*HookPtr).updateTime_ = now;
       return true;
     }
