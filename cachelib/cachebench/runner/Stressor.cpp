@@ -229,6 +229,9 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
     } else if (cacheConfig.allocator == "PQ_TinyLFU") {
       return std::make_unique<AsyncCacheStressor<PQTinyLFUAllocator>>(
           cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_Adaptive") {
+      return std::make_unique<AsyncCacheStressor<PQAdaptiveAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
     }
   } else {
     auto generator = makeGenerator(stressorConfig);
@@ -266,6 +269,9 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
           cacheConfig, stressorConfig, std::move(generator));
     } else if (cacheConfig.allocator == "PQ_TinyLFU") {
       return std::make_unique<CacheStressor<PQTinyLFUAllocator>>(
+          cacheConfig, stressorConfig, std::move(generator));
+    } else if (cacheConfig.allocator == "PQ_Adaptive") {
+      return std::make_unique<CacheStressor<PQAdaptiveAllocator>>(
           cacheConfig, stressorConfig, std::move(generator));
     }
   }

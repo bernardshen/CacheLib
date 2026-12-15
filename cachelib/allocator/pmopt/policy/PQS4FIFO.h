@@ -52,6 +52,12 @@ class PQS4FIFO {
   static constexpr uint8_t kTiny = 1;
   static constexpr bool kUsesGhost = true;
 
+  // per-object state: how many Tiny insertions had happened when the object
+  // entered Tiny (the native container keeps this in the hook's time field)
+  struct ObjState {
+    uint32_t tinyInsertsAtInsert;
+  };
+
   PQS4FIFO(const Config& c, uint32_t classId) : cfg_(c) {
     if (!cfg_.fixedParamsFile.empty()) {
       loadFixedParams(classId);
@@ -77,7 +83,7 @@ class PQS4FIFO {
     }
     // remember how many Tiny insertions had happened: the object's "age" in
     // Tiny is measured in insertions, as in the native container
-    o.setState(tinyInserts_.fetch_add(1, std::memory_order_relaxed));
+    o.setState(ObjState{tinyInserts_.fetch_add(1, std::memory_order_relaxed)});
     return Prio{kTiny, now()};
   }
 
@@ -86,7 +92,8 @@ class PQS4FIFO {
     if (o.qid() == kTiny && cfg_.smallSkipRatio > 0) {
       // wraps correctly as long as fewer than 2^31 insertions happened since
       const int64_t age = static_cast<int64_t>(static_cast<uint32_t>(
-          tinyInserts_.load(std::memory_order_relaxed) - o.state()));
+          tinyInserts_.load(std::memory_order_relaxed) -
+          o.state().tinyInsertsAtInsert));
       const int64_t threshold =
           static_cast<int64_t>(cfg_.smallSkipRatio * o.queueSize(kTiny));
       if (age >= threshold) {
@@ -108,8 +115,8 @@ class PQS4FIFO {
   }
 
   template <class Obj, class Q>
-  Decision onEvict(Obj& o, const Q& q) noexcept {
-    if (o.qid() == kTiny) {
+  Decision onEvict(Obj& o, uint8_t from, const Q& q) noexcept {
+    if (from == kTiny) {
       const size_t target = cfg_.tinySizePercent * q.total() / 100;
       if (q.size(kTiny) > target && o.freq() >= cfg_.moveToMainThreshold) {
         o.resetFreq();

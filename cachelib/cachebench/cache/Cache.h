@@ -561,6 +561,14 @@ inline typename PQS4FIFOAllocator::MMConfig makeMMConfig(
 }
 
 template <>
+inline typename PQAdaptiveAllocator::MMConfig makeMMConfig(
+    CacheConfig const& config) {
+  return PQAdaptiveAllocator::MMConfig(pmopt::PQAdaptiveConfig{},
+                                       config.lruUpdateOnWrite,
+                                       config.lruUpdateOnRead);
+}
+
+template <>
 inline typename PQTinyLFUAllocator::MMConfig makeMMConfig(
     CacheConfig const& config) {
   pmopt::PQTinyLFUConfig p;

@@ -96,7 +96,7 @@ class PQTinyLFU {
   }
 
   template <class Obj, class Q>
-  Decision onEvict(Obj&, const Q&) noexcept {
+  Decision onEvict(Obj&, uint8_t /* from */, const Q&) noexcept {
     return Decision::evict(false);
   }
 

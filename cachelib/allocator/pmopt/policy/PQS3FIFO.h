@@ -59,8 +59,8 @@ class PQS3FIFO {
   }
 
   template <class Obj, class Q>
-  Decision onEvict(Obj& o, const Q& q) noexcept {
-    if (o.qid() == kTiny) {
+  Decision onEvict(Obj& o, uint8_t from, const Q& q) noexcept {
+    if (from == kTiny) {
       const size_t target = cfg_.tinySizePercent * q.total() / 100;
       if (o.accessed() && q.size(kTiny) > target) {
         o.unmarkAccessed();

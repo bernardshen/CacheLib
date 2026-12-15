@@ -1349,7 +1349,10 @@ class CacheAllocator : public CacheBase {
                  sizeof(typename RefcountWithFlags::Value) + sizeof(uint32_t) +
                  sizeof(uint32_t) + sizeof(KAllocation)) == sizeof(Item),
                 "vtable overhead");
-  static_assert((20 + (3 * sizeof(CompressedPtrType))) == sizeof(Item),
+  // [PMOptimizer] MMPQ's hook size depends on the policy (memberships and
+  // per-object state), so its item header is not fixed.
+  static_assert(requires { MMType::kVariableHookSize; } ||
+                    (20 + (3 * sizeof(CompressedPtrType))) == sizeof(Item),
                 "item overhead is 32 bytes for 4 byte compressed pointer and "
                 "35 bytes for 5 bytes compressed pointer.");
 
@@ -6106,12 +6109,14 @@ extern template class CacheAllocator<PQLruCacheTrait>;
 extern template class CacheAllocator<PQS3FIFOCacheTrait>;
 extern template class CacheAllocator<PQS4FIFOCacheTrait>;
 extern template class CacheAllocator<PQTinyLFUCacheTrait>;
+extern template class CacheAllocator<PQAdaptiveCacheTrait>;
 
 // [PMOptimizer] CacheAllocators with the decoupled MMPQ container
 using PQLruAllocator = CacheAllocator<PQLruCacheTrait>;
 using PQS3FIFOAllocator = CacheAllocator<PQS3FIFOCacheTrait>;
 using PQS4FIFOAllocator = CacheAllocator<PQS4FIFOCacheTrait>;
 using PQTinyLFUAllocator = CacheAllocator<PQTinyLFUCacheTrait>;
+using PQAdaptiveAllocator = CacheAllocator<PQAdaptiveCacheTrait>;
 
 // CacheAllocator with an LRU eviction policy
 // LRU policy can be configured to act as a segmented LRU as well

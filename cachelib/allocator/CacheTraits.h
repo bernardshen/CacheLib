@@ -23,6 +23,7 @@
 #include "cachelib/allocator/MMTinyLFU.h"
 #include "cachelib/allocator/MMWTinyLFU.h"
 #include "cachelib/allocator/pmopt/MMPQ.h"
+#include "cachelib/allocator/pmopt/policy/PQAdaptive.h"
 #include "cachelib/allocator/pmopt/policy/PQLru.h"
 #include "cachelib/allocator/pmopt/policy/PQS3FIFO.h"
 #include "cachelib/allocator/pmopt/policy/PQS4FIFO.h"
@@ -99,6 +100,13 @@ struct PQS3FIFOCacheTrait {
 
 struct PQS4FIFOCacheTrait {
   using MMType = MMPQ<pmopt::PQS4FIFO>;
+  using AccessType = ChainedHashTable;
+  using AccessTypeLocks = SharedMutexBuckets;
+  using CompressedPtrType = CompressedPtr4B;
+};
+
+struct PQAdaptiveCacheTrait {
+  using MMType = MMPQ<pmopt::PQAdaptive>;
   using AccessType = ChainedHashTable;
   using AccessTypeLocks = SharedMutexBuckets;
   using CompressedPtrType = CompressedPtr4B;
