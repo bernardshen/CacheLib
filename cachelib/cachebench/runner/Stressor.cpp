@@ -19,6 +19,7 @@
 #include "cachelib/allocator/CacheAllocator.h"
 #include "cachelib/cachebench/runner/AsyncCacheStressor.h"
 #include "cachelib/cachebench/runner/CacheStressor.h"
+#include "cachelib/cachebench/runner/CandStressor.h"
 #include "cachelib/cachebench/runner/FastShutdown.h"
 #include "cachelib/cachebench/runner/IntegrationStressor.h"
 #include "cachelib/cachebench/workload/BinaryKVReplayGenerator.h"
@@ -194,6 +195,9 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
     }
 
     auto generator = makeGenerator(stressorConfig);
+    if (cacheConfig.allocator == "PQ_CAND") {
+      return makeCandStressor(cacheConfig, stressorConfig, std::move(generator));
+    }
     if (cacheConfig.allocator == "LRU") {
       // default allocator is LRU, other allocator types should be added here
       return std::make_unique<AsyncCacheStressor<LruAllocator>>(
@@ -235,6 +239,9 @@ std::unique_ptr<Stressor> Stressor::makeStressor(
     }
   } else {
     auto generator = makeGenerator(stressorConfig);
+    if (cacheConfig.allocator == "PQ_CAND") {
+      return makeCandStressor(cacheConfig, stressorConfig, std::move(generator));
+    }
     if (cacheConfig.allocator == "LRU") {
       // default allocator is LRU, other allocator types should be added here
       return std::make_unique<CacheStressor<LruAllocator>>(

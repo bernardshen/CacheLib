@@ -1,6 +1,6 @@
 /*
  * [PMOptimizer] Types shared by the MMPQ mechanism and its policies.
- * See PMOptimizer cache/src/mmpq/DESIGN.md.
+ * See PMOptimizer cache/DESIGN_MMPQ.md.
  */
 #pragma once
 

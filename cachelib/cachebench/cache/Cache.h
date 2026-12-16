@@ -460,6 +460,13 @@ class Cache {
 template <typename MMConfigType>
 MMConfigType makeMMConfig(CacheConfig const&);
 
+// Keep the allocator in the dispatch key: a candidate may reuse an
+// existing MMConfig type but must always get its default configuration.
+template <typename Allocator, typename MMConfigType>
+MMConfigType makeMMConfig(CacheConfig const& config) {
+  return makeMMConfig<MMConfigType>(config);
+}
+
 // LRU
 template <>
 inline typename LruAllocator::MMConfig makeMMConfig(CacheConfig const& config) {
@@ -862,7 +869,7 @@ Cache<Allocator>::Cache(const CacheConfig& config,
       const double& ratio = config_.poolSizes[i];
       const size_t poolSize = static_cast<size_t>(numBytes * ratio);
       typename Allocator::MMConfig mmConfig =
-          makeMMConfig<typename Allocator::MMConfig>(config_);
+          makeMMConfig<Allocator, typename Allocator::MMConfig>(config_);
       const PoolId pid = cache_->addPool(
           folly::sformat("pool_{}", i), poolSize, {} /* allocSizes */, mmConfig,
           nullptr /* rebalanceStrategy */, nullptr /* resizeStrategy */,
@@ -872,7 +879,12 @@ Cache<Allocator>::Cache(const CacheConfig& config,
   }
 
   if (config_.cacheMonitorFactory) {
-    monitor_ = config_.cacheMonitorFactory->create(*cache_);
+    // Experimental allocators need not be visible to the monitor API.
+    if constexpr (requires { config_.cacheMonitorFactory->create(*cache_); }) {
+      monitor_ = config_.cacheMonitorFactory->create(*cache_);
+    } else {
+      throw std::invalid_argument("No monitor for this allocator");
+    }
   }
 
   cleanupGuard.dismiss();

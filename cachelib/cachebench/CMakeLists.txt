@@ -24,6 +24,7 @@ add_library (cachelib_cachebench
   ./runner/ProgressTracker.cpp
   ./runner/Runner.cpp
   ./runner/Stressor.cpp
+  ./runner/CandStressor.cpp
   ./util/CacheConfig.cpp
   ./util/Config.cpp
   ./util/NandWrites.cpp
@@ -45,6 +46,7 @@ target_link_libraries(cachelib_cachebench PUBLIC
 add_library (cachelib_binary_trace_gen
   ./runner/Runner.cpp
   ./runner/Stressor.cpp
+  ./runner/CandStressor.cpp
   ./util/CacheConfig.cpp
   ./util/Config.cpp
   ./workload/BlockChunkCache.cpp

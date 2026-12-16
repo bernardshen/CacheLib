@@ -25,7 +25,7 @@
  * hook). The heap arrays and the ghost set are allocated on the heap, like
  * the native containers' ghost sets and frequency sketches.
  *
- * See PMOptimizer cache/src/mmpq/DESIGN.md.
+ * See PMOptimizer cache/DESIGN_MMPQ.md.
  */
 #pragma once
 

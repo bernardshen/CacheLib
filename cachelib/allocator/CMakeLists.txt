@@ -34,6 +34,7 @@ add_library (cachelib_allocator
     CacheAllocatorLruCache.cpp
     CacheAllocatorPQAdaptiveCache.cpp
     CacheAllocatorPQLruCache.cpp
+    CacheAllocatorPQCandCache.cpp
     CacheAllocatorPQS3FIFOCache.cpp
     CacheAllocatorPQS4FIFOCache.cpp
     CacheAllocatorPQTinyLFUCache.cpp
