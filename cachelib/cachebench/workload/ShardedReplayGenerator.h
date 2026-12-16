@@ -49,8 +49,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
+#include <unordered_set>
 #include <vector>
 
 #include "cachelib/cachebench/util/Exceptions.h"
@@ -80,10 +82,30 @@ class ShardedReplayGenerator : public GeneratorBase {
     if (config.traceFileName.empty()) {
       throw std::invalid_argument("sharded-replay needs traceFileName");
     }
+    if (config.checkConsistency &&
+        (numShards_ != 1 || config.numClientsPerThread != 1 ||
+         config.measureSec != 0 || config.maxInconsistencyCount != 1)) {
+      throw std::invalid_argument(
+          "Consistency replay requires one client, fixed ops and fail-fast");
+    }
+    // Fixed-prefix checks touch only a small fraction of the trace.
+    const bool populate = config.measureSec > 0 || config.repeatTraceReplay;
     for (uint32_t i = 0; i < numShards_; ++i) {
       auto path = folly::sformat(
           "{}.shard{}of{}.bin", config.traceFileName, i, numShards_);
-      shards_.emplace_back(std::make_unique<Shard>(path));
+      shards_.emplace_back(std::make_unique<Shard>(path, populate));
+    }
+    if (config.checkConsistency) {
+      // ValueTracker keeps a history per distinct key. Only index the prefix
+      // we actually replay, and stop at the first error (no skipped keys).
+      const auto& shard = *shards_.front();
+      std::unordered_set<std::string> seen;
+      for (uint64_t i = 0; i < std::min(config.numOps, shard.numRecords); ++i) {
+        auto key = replayKey(shard.records[i]);
+        if (seen.insert(key).second) {
+          keys_.push_back(std::move(key));
+        }
+      }
     }
     uint64_t total = 0;
     for (auto& s : shards_) {
@@ -127,14 +149,23 @@ class ShardedReplayGenerator : public GeneratorBase {
   }
 
   const std::vector<std::string>& getAllKeys() const override {
-    throw std::logic_error("sharded-replay has no key list");
+    return keys_;
   }
 
  private:
+  static std::string replayKey(const Record& rec) {
+    // Mirror getReq without changing the measured hot path.
+    std::string key = folly::to<std::string>(rec.key);
+    size_t keySize = std::min<size_t>(std::max<size_t>(rec.keySize, key.size()),
+                                      256);
+    key.resize(keySize, '0');
+    return key;
+  }
+
   // One per stressor thread. Cache-line aligned: `next` is written on every
   // request, and two shards must not share a line.
   struct alignas(64) Shard {
-    explicit Shard(const std::string& path) {
+    Shard(const std::string& path, bool populate) {
       int fd = open(path.c_str(), O_RDONLY);
       if (fd < 0) {
         throw std::invalid_argument("cannot open shard file " + path);
@@ -142,7 +173,8 @@ class ShardedReplayGenerator : public GeneratorBase {
       struct stat st;
       fstat(fd, &st);
       bytes = static_cast<size_t>(st.st_size);
-      base = mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE | MAP_POPULATE, fd, 0);
+      const int flags = MAP_PRIVATE | (populate ? MAP_POPULATE : 0);
+      base = mmap(nullptr, bytes, PROT_READ, flags, fd, 0);
       close(fd);
       if (base == MAP_FAILED) {
         throw std::runtime_error("mmap failed for " + path);
@@ -184,6 +216,7 @@ class ShardedReplayGenerator : public GeneratorBase {
   std::vector<std::unique_ptr<Shard>> shards_;
   std::atomic<uint32_t> nextIdx_{0};
   folly::ThreadLocalPtr<uint32_t> shardIdx_;
+  std::vector<std::string> keys_;
 };
 
 } // namespace cachebench
