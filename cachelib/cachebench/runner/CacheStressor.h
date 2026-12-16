@@ -22,6 +22,7 @@
 #include <folly/fibers/FiberManager.h>
 #include <folly/fibers/SimpleLoopController.h>
 #include <sched.h>
+#include <sys/resource.h>
 
 #include <chrono>
 #include <folly/system/ThreadName.h>
@@ -174,6 +175,14 @@ class CacheStressor : public Stressor {
       }
       if (config_.measureSec > 0) {
         printMeasurement();
+      } else {
+        const auto totals = aggregateThroughputStats();
+        const auto stats = getCacheStats();
+        std::cout << folly::sformat(
+            "PMO_TOTAL get={} get_miss={} set={} set_fail={} evictions={} "
+            "inconsistencies={}",
+            totals.get, totals.getMiss, totals.set, totals.setFailure,
+            stats.numEvictions, stats.inconsistencyCount) << std::endl;
       }
     });
   }
@@ -333,7 +342,7 @@ class CacheStressor : public Stressor {
     if (config_.measureSec > 0 && !measureThread_->arrived) {
       measureThread_->arrived = true;
       if (warmedThreads_.fetch_add(1) + 1 == config_.numThreads) {
-        measureStart_ = std::chrono::steady_clock::now();
+        beginWindow();
         fprintf(stderr, "PMO_WINDOW_START\n");
         measuring_.store(true);
       }
@@ -376,7 +385,7 @@ class CacheStressor : public Stressor {
       if (!t.arrived) {
         t.arrived = true;
         if (warmedThreads_.fetch_add(1) + 1 == config_.numThreads) {
-          measureStart_ = std::chrono::steady_clock::now();
+          beginWindow();
           fprintf(stderr, "PMO_WINDOW_START\n");
           measuring_.store(true);
         }
@@ -406,12 +415,24 @@ class CacheStressor : public Stressor {
     return true;
   }
 
+  struct rusage usageStart_{}, usageEnd_{};
+
+  void beginWindow() {
+    if (::getrusage(RUSAGE_SELF, &usageStart_) != 0) {
+      throw std::runtime_error("getrusage failed at window start");
+    }
+    measureStart_ = std::chrono::steady_clock::now();
+  }
+
   // Coordinator: wait for the barrier, keep the window open measureSec.
   void runMeasureTimer() {
     while (!measuring_.load()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     std::this_thread::sleep_for(std::chrono::seconds(config_.measureSec));
+    if (::getrusage(RUSAGE_SELF, &usageEnd_) != 0) {
+      throw std::runtime_error("getrusage failed at window end");
+    }
     measureStop_.store(true);
   }
 
@@ -437,14 +458,24 @@ class CacheStressor : public Stressor {
       getRate += g / sec;
       elapsedSum += sec;
     }
+    auto seconds = [](timeval end, timeval start) {
+      return (end.tv_sec - start.tv_sec) + (end.tv_usec - start.tv_usec) * 1e-6;
+    };
+    const double user = seconds(usageEnd_.ru_utime, usageStart_.ru_utime);
+    const double sys = seconds(usageEnd_.ru_stime, usageStart_.ru_stime);
+    const double elapsed = nValid ? elapsedSum / nValid : 0.0;
     std::cout << folly::sformat(
                      "PMO_MEASURE threads_valid={} threads={} elapsed_s={:.3f} "
                      "ops={} get={} get_miss={} set={} set_fail={} "
-                     "ops_per_s={:.0f} get_per_s={:.0f} miss_ratio={:.6f}",
+                     "ops_per_s={:.0f} get_per_s={:.0f} miss_ratio={:.6f} "
+                     "cpu_user_s={:.6f} cpu_sys_s={:.6f} cpu_pct={:.3f} "
+                     "maxrss_mb={:.3f}",
                      nValid, config_.numThreads,
-                     nValid ? elapsedSum / nValid : 0.0, ops, get, getMiss,
+                     elapsed, ops, get, getMiss,
                      set, setFail, opsRate, getRate,
-                     get ? static_cast<double>(getMiss) / get : 0.0)
+                     get ? static_cast<double>(getMiss) / get : 0.0,
+                     user, sys, elapsed ? 100 * (user + sys) / elapsed : 0.0,
+                     usageEnd_.ru_maxrss / 1024.0)
               << std::endl;
   }
 
