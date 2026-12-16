@@ -30,8 +30,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
+#include <string>
 #include <thread>
 #include <unordered_set>
 
@@ -417,6 +420,36 @@ class CacheStressor : public Stressor {
 
   struct rusage usageStart_{}, usageEnd_{};
 
+  // [PMOptimizer] Resident memory split at the end of the window, in kB, from
+  // /proc/self/status: anonymous (cache + metadata), file-backed (the mapped
+  // trace) and shared memory. Lets the peak RSS be reported in parts.
+  struct RssSplit {
+    uint64_t anonKb{0}, fileKb{0}, shmemKb{0};
+  } rssEnd_;
+
+  static RssSplit readRssSplit() {
+    std::ifstream status("/proc/self/status");
+    RssSplit rss;
+    int found = 0;
+    std::string line;
+    while (std::getline(status, line)) {
+      // Lines look like "RssAnon:\t  123456 kB".
+      uint64_t* field = line.rfind("RssAnon:", 0) == 0    ? &rss.anonKb
+                        : line.rfind("RssFile:", 0) == 0  ? &rss.fileKb
+                        : line.rfind("RssShmem:", 0) == 0 ? &rss.shmemKb
+                                                          : nullptr;
+      if (field != nullptr) {
+        *field = std::stoull(line.substr(line.find(':') + 1));
+        ++found;
+      }
+    }
+    if (found != 3) {
+      throw std::runtime_error(
+          "RssAnon/RssFile/RssShmem missing in /proc/self/status");
+    }
+    return rss;
+  }
+
   void beginWindow() {
     if (::getrusage(RUSAGE_SELF, &usageStart_) != 0) {
       throw std::runtime_error("getrusage failed at window start");
@@ -433,6 +466,7 @@ class CacheStressor : public Stressor {
     if (::getrusage(RUSAGE_SELF, &usageEnd_) != 0) {
       throw std::runtime_error("getrusage failed at window end");
     }
+    rssEnd_ = readRssSplit();
     measureStop_.store(true);
   }
 
@@ -469,13 +503,15 @@ class CacheStressor : public Stressor {
                      "ops={} get={} get_miss={} set={} set_fail={} "
                      "ops_per_s={:.0f} get_per_s={:.0f} miss_ratio={:.6f} "
                      "cpu_user_s={:.6f} cpu_sys_s={:.6f} cpu_pct={:.3f} "
-                     "maxrss_mb={:.3f}",
+                     "maxrss_mb={:.3f} rss_anon_mb={:.3f} rss_file_mb={:.3f} "
+                     "rss_shmem_mb={:.3f}",
                      nValid, config_.numThreads,
                      elapsed, ops, get, getMiss,
                      set, setFail, opsRate, getRate,
                      get ? static_cast<double>(getMiss) / get : 0.0,
                      user, sys, elapsed ? 100 * (user + sys) / elapsed : 0.0,
-                     usageEnd_.ru_maxrss / 1024.0)
+                     usageEnd_.ru_maxrss / 1024.0, rssEnd_.anonKb / 1024.0,
+                     rssEnd_.fileKb / 1024.0, rssEnd_.shmemKb / 1024.0)
               << std::endl;
   }
 
